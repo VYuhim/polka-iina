@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Открытие видео</title>
+<style>
+  :root { color-scheme: dark; font: 14px -apple-system, BlinkMacSystemFont, sans-serif; color: #f5f5f7; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #141519; }
+  main { text-align: center; max-width: min(82vw, 42rem); }
+  .ring { margin: 0 auto 14px; width: 27px; height: 27px; border: 3px solid #505159; border-top-color: #fff;
+          border-radius: 50%; animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .ring { animation: none; } }
+  strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+  p { color: #c9cad1; font-variant-numeric: tabular-nums; margin: 6px 0 16px; }
+  button { font: inherit; color: inherit; background: #36373b; border: 1px solid #58595f; border-radius: 6px; padding: 4px 12px; }
+  button:hover { background: #494a50; }
+  body.compact { background: transparent; }
+  .compact main { padding: 11px 18px; border-radius: 10px; background: #16171ce8; }
+  .compact .ring, .compact #cancel { display:none; }
+  progress { display:block; width:min(58vw, 24rem); height:5px; margin: 9px auto; accent-color:#83b8ff; }
+  [hidden] { display:none !important; }
+  #percent { color:#b8bbc4; font-size:12px; font-variant-numeric:tabular-nums; }
+  #space { font-size:12px; max-width:32rem; }
+</style>
+<main>
+  <div class="ring" aria-hidden="true"></div>
+  <strong id="title" dir="auto">Открываю видео</strong>
+  <p id="status" role="status">Ищу раздающих…</p>
+  <progress max="1" aria-label="Доступный участок" hidden></progress>
+  <div id="percent"></div>
+  <p id="space" hidden></p>
+  <button id="resume" type="button" data-clickable hidden>Продолжить загрузку</button>
+  <button id="cancel" type="button" data-clickable>Вернуться на Полку</button>
+</main>
+<script>
+  window.iina.onMessage("state", ({ encoded }) => {
+    const state = JSON.parse(decodeURIComponent(encoded));
+    document.getElementById("title").textContent = state.title;
+    document.getElementById("status").textContent = state.text;
+    document.body.classList.toggle("compact",Boolean(state.compact));
+    const bar=document.querySelector("progress");
+    bar.hidden=!Number.isFinite(state.fraction);
+    if (!bar.hidden) bar.value=Math.max(0,Math.min(1,state.fraction));
+    bar.setAttribute("aria-label",state.compact?"Запас просмотра":"Загрузка первого фрагмента");
+    document.getElementById("percent").textContent=Number.isFinite(state.percent)?`Файл: ${state.percent}%`:"";
+    document.getElementById("resume").hidden=!state.paused;
+    const space=document.getElementById("space");
+    space.hidden=!state.paused && !state.need;
+    space.textContent=(state.paused?"Запись на паузе. ":"")+(state.need
+      ? `Для завершения освободите ещё ${(state.need/1073741824).toFixed(2)} ГиБ (резерв 2 ГиБ).`
+      : "Проверьте свободное место и нажмите «Продолжить загрузку».");
+  });
+  document.getElementById("cancel").onclick = () => window.iina.postMessage("cancel", {});
+  document.getElementById("resume").onclick = () => window.iina.postMessage("resume", {});
+  window.iina.postMessage("ready", {});
+</script>
+</html>

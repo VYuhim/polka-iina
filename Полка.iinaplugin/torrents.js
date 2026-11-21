@@ -1,0 +1,114 @@
+const { VIDEO_FORMATS, readPreference, videoOrder } = require("./library.js");
+const { onMain } = require("./main-queue.js");
+const { createDownloads } = require("./downloads.js");
+
+const dir = "@data/torrents";
+const validHash = (value) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
+const validBase = (value) => typeof value === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/[0-9a-f]{32}\/$/.test(value);
+const keyFor = (hash) => `polka-torrent://${hash}`;
+const invalid = () => new Error("Не удалось прочитать список видео. Добавьте торрент-файл заново.");
+
+function readCatalog(file, hash) {
+  if (!validHash(hash)) throw invalid();
+  const c = JSON.parse(file.read(`${dir}/${hash}.json`));
+  if (c?.hash !== hash || typeof c.name !== "string" || !Array.isArray(c.videos) || !c.videos.length) throw invalid();
+  const key = keyFor(hash);
+  const byPath = new Map();
+  const videos = c.videos.map(({ index, title, section }) => {
+    if (!Number.isSafeInteger(index) || index < 0 || typeof title !== "string" || typeof section !== "string") throw invalid();
+    const video = { index, title, section, id: String(index), path: `${key}/${index}` };
+    if (byPath.has(video.path)) throw invalid();
+    byPath.set(video.path, video);
+    return video;
+  }).sort(videoOrder);
+  return { hash, key, name: c.name, videos, byPath };
+}
+
+function readTorrents(preferences, file) {
+  const items = new Map();
+  const saved = readPreference(preferences, "torrents", []);
+  if (Array.isArray(saved)) for (const hash of saved) {
+    if (!validHash(hash)) continue;
+    try {
+      const item = readCatalog(file, hash);
+      items.set(item.key, item);
+    } catch {
+      // Keep the entry removable, and repair it when the user reimports the file.
+      const key = keyFor(hash);
+      items.set(key, { key, hash, name: `Раздача ${hash.slice(0, 8)}`, videos: [], byPath: new Map(), error: invalid().message });
+    }
+  }
+  return items;
+}
+
+function removeMetadata(file, hash) {
+  if (!validHash(hash)) return;
+  for (const ext of ["json", "torrent"]) {
+    const path = `${dir}/${hash}.${ext}`;
+    if (file.exists(path)) file.delete(path);
+  }
+}
+
+function playlistText(item, except) {
+  const clean = (s) => s.replace(/[\r\n\u2028\u2029]/g, " ");
+  return "#EXTM3U\n" + item.videos.filter(({ path }) => path !== except).map(({ title, path }) =>
+    `#EXTINF:-1,${clean(item.name)} · ${clean(title)}\n${path}\n`).join("");
+}
+
+function startupText(s) {
+  const amount = (bytes) => `${(bytes / 1048576).toLocaleString("ru", { maximumFractionDigits: 1 })} МиБ`;
+  const time = `${s.elapsed} с`;
+  const rate = s.rate > 0 ? ` · ${amount(s.rate)}/с` : "";
+  if (s.phase === "open") return `IINA читает видео · пиров: ${s.peers}${rate} · ${time}`;
+  if (s.phase === "verify") return `Проверяю первый фрагмент · ${time}`;
+  if (s.phase === "discovery") return `Ищу пиры · пока нет адресов · ${time}`;
+  if (s.phase === "connect") return `Устанавливаю соединение · адресов: ${s.known} · ${time}`;
+  return `Начало видео: ${amount(s.received)} из ${amount(s.goal)} · подключено пиров: ${s.peers}`
+    + rate + ` · ${time}`;
+}
+
+function makeTorrentEngine(modulePath, utils, file) {
+  const binary = `${modulePath.slice(0, modulePath.lastIndexOf("/"))}/ShelfWindow.app/Contents/MacOS/TorrentStream`;
+  const metadata = utils.resolvePath(dir);
+  // IINA can queue process exit behind another long-running helper. Dispatch
+  // complete lines as they arrive, and drain any final bytes on exit.
+  function run(args, message, exit) {
+    let buffer = "", consumed = 0;
+    function chunk(text) {
+      consumed += text.length;
+      const lines = (buffer + text).split("\n");
+      buffer = lines.pop();
+      for (const line of lines) if (line) {
+        let data;
+        try { data = JSON.parse(line); } catch { exit("Не удалось прочитать ответ торрент-движка."); return; }
+        message(data);
+      }
+    }
+    utils.exec(binary, args, null, (text) => onMain(() => chunk(text))).then(({ stdout }) => onMain(() => {
+      chunk(stdout.slice(consumed) + "\n");
+      exit("Торрент-движок завершил работу.");
+    })).catch(() => onMain(() => exit("Не удалось запустить торрент-движок.")));
+  }
+  function result(args, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Торрент-движок не отвечает.")), timeoutMs);
+      run(args, (data) => {
+        clearTimeout(timeout);
+        if (data?.error) reject(new Error(data.error));
+        else resolve(data);
+      }, (reason) => { clearTimeout(timeout); reject(new Error(reason)); });
+    });
+  }
+  const downloads = createDownloads(binary, metadata, VIDEO_FORMATS, utils, file);
+  return {
+    downloads,
+    async importFile(source) {
+      const { hash } = await result(["import", metadata, VIDEO_FORMATS, source], 20000);
+      return readCatalog(file, hash);
+    },
+    clearCache() { return result(["clear-cache", utils.resolvePath("@tmp/")], 10000); },
+    start: downloads.start,
+  };
+}
+
+module.exports = { keyFor, makeTorrentEngine, playlistText, readCatalog, readTorrents, removeMetadata, startupText, validBase };

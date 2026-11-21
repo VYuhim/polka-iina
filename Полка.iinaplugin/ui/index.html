@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src 'self' file:; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Полка</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="episode-menu.js" defer></script>
+  <script src="episode-selection.js" defer></script>
+  <script src="window.js" defer></script>
+</head>
+<body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="icon-shelf" viewBox="0 0 24 24">
+      <rect x="4.5" y="5" width="15" height="10.5" rx="2.4"/>
+      <path d="M5.5 19h13m-8-11 4 2.25-4 2.25Z" fill="currentColor" stroke-width="1"/>
+    </symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24">
+      <path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.4a2 2 0 0 1 1.4.6l1.5 1.4H18A2.5 2.5 0 0 1 20.5 9v8A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17Z"/>
+    </symbol>
+    <symbol id="icon-video-file" viewBox="0 0 24 24">
+      <path fill="currentColor" stroke="none" d="M5 2h9l5 5v15H5z"/>
+      <path fill="#fff" opacity=".55" stroke="none" d="M14 2v5h5z"/>
+      <path fill="#fff" stroke="none" d="M10 10.5a.5.5 0 0 1 .75-.43l4.3 2.5a.5.5 0 0 1 0 .86l-4.3 2.5a.5.5 0 0 1-.75-.43z"/>
+    </symbol>
+    <symbol id="icon-resume" viewBox="0 0 24 24">
+      <path d="M3.5 10a8.5 8.5 0 1 1 1.6 7.5M1.5 8.5l2 3 3-2M12 7v5l3.5 2"/>
+    </symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24">
+      <path d="M12 5v14M5 12h14"/>
+    </symbol>
+    <symbol id="icon-torrent" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="8.5"/><path d="M12 7v10m-4-4 4 4 4-4"/>
+    </symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24">
+      <path d="M20 6v5h-5m4.6 0a7.7 7.7 0 1 0-1.1 6.1"/>
+    </symbol>
+    <symbol id="icon-remove" viewBox="0 0 24 24">
+      <path d="M5 7h14M9 7V4.5h6V7m3 0-.8 11.1a1.5 1.5 0 0 1-1.5 1.4H8.3a1.5 1.5 0 0 1-1.5-1.4L6 7m4 4v4.5m4-4.5v4.5"/>
+    </symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24">
+      <path d="M8 5.6a1 1 0 0 1 1.5-.9l10 6.4a1 1 0 0 1 0 1.8l-10 6.4a1 1 0 0 1-1.5-.9Z" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24">
+      <circle cx="10.7" cy="10.7" r="5.7"/>
+      <path d="m15 15 4.2 4.2"/>
+    </symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24">
+      <path d="m6 6 12 12M18 6 6 18"/>
+    </symbol>
+    <symbol id="icon-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="8"/>
+      <path d="M12 11.5V16m0-8h.01"/>
+    </symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24">
+      <path d="m5.5 12.5 4.1 4L18.5 8"/>
+    </symbol>
+    <symbol id="icon-more" viewBox="0 0 24 24">
+      <g fill="currentColor" stroke="none">
+        <circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/>
+      </g>
+    </symbol>
+  </svg>
+
+  <div class="app" id="app">
+    <p class="visually-hidden" id="feedback-status" role="status"></p>
+    <header class="library-header">
+      <div class="brand">
+        <img class="brand-mark" src="iina.png" width="54" height="54" alt="">
+        <div>
+          <p class="brand-name">Полка</p>
+          <p class="brand-caption">Медиатека IINA</p>
+        </div>
+      </div>
+      <div class="library-actions">
+        <button class="button" id="add-torrent" type="button" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#icon-torrent"></use></svg>Добавить торрент
+        </button>
+        <button class="button add-button" id="add-folder" type="button" title="Добавить папку" disabled>
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-plus"></use></svg>
+          <span class="visually-hidden">Добавить папку</span>
+        </button>
+      </div>
+    </header>
+
+    <aside class="sidebar" id="folder-sidebar" aria-label="Коллекции на Полке" hidden>
+      <div class="sidebar-label">
+        <h2 class="eyebrow" id="folders-heading">Коллекции</h2>
+        <span class="sidebar-count" id="folder-count" aria-hidden="true" hidden></span>
+      </div>
+      <ul class="folder-list" id="folder-list" role="list" aria-labelledby="folders-heading" hidden></ul>
+    </aside>
+
+    <div class="workspace">
+      <div class="notice-region">
+        <div class="notice" id="torrent-startup" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#icon-torrent"></use></svg>
+          <p><strong id="startup-title" dir="auto"></strong><br><span id="startup-text"></span></p>
+          <button class="button tool-button" id="cancel-start" type="button">Отменить запуск</button>
+        </div>
+        <div class="notice" id="notice" hidden>
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-info"></use></svg>
+          <p id="notice-text" dir="auto"></p>
+          <button class="button tool-button" id="undo-batch" type="button" hidden>Отменить</button>
+          <button class="icon-button" id="dismiss-notice" type="button" aria-label="Закрыть уведомление" title="Закрыть уведомление">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-close"></use></svg>
+          </button>
+        </div>
+      </div>
+
+      <main class="workspace-scroll" id="workspace-scroll">
+        <div class="content">
+          <header class="collection-header" id="collection-header" hidden>
+            <div class="collection-copy">
+              <h1 class="collection-title" id="collection-title" dir="auto" tabindex="-1"></h1>
+              <div class="compact-folders">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-folder"></use></svg>
+                <select id="folder-picker" aria-label="Коллекция на Полке"></select>
+              </div>
+              <p class="collection-summary" id="collection-summary"></p>
+            </div>
+            <button class="icon-button folder-actions" id="folder-actions" type="button" aria-label="Действия с коллекцией" title="Действия с коллекцией"
+                    aria-haspopup="menu" aria-expanded="false" aria-controls="folder-menu">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-more"></use></svg>
+            </button>
+          </header>
+
+          <p class="message message-warning" id="state-error" hidden>
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-info"></use></svg>
+            <span id="state-error-text" dir="auto"></span>
+          </p>
+          <p class="message" id="state-limited" hidden>
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-info"></use></svg>
+            <span>Показана только часть видео из этой папки.</span>
+          </p>
+
+          <div class="empty-panel welcome" id="welcome">
+            <div class="empty-icon">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-shelf"></use></svg>
+            </div>
+            <h1 id="welcome-title" tabindex="-1">Открываем Полку</h1>
+            <p id="welcome-copy">Загружаем папки и прогресс просмотра.</p>
+            <button class="button primary-button" id="welcome-action" type="button" hidden>
+              <span id="welcome-action-label"></span>
+            </button>
+          </div>
+
+          <button class="resume-row" id="continue-play" type="button" hidden>
+            <svg class="icon" aria-hidden="true" focusable="false"><use id="continue-icon" href="#icon-play"></use></svg>
+            <span class="resume-copy">
+              <span class="resume-context"><span id="continue-play-label"></span><span class="resume-section" id="continue-section" dir="auto" hidden></span></span>
+              <span class="resume-title" id="continue-title" dir="auto"></span>
+            </span>
+            <span class="resume-time" id="continue-time"></span>
+          </button>
+
+          <section class="episodes" id="episodes" aria-labelledby="episodes-heading" hidden>
+            <div class="episode-toolbar">
+              <div class="episode-heading">
+                <h2 id="episodes-heading">Все видео</h2>
+                <span class="episode-count" id="episode-count" hidden></span>
+              </div>
+              <div class="search">
+                <label class="visually-hidden" for="search">Поиск видео и разделов в этой папке</label>
+                <svg class="icon search-icon" aria-hidden="true" focusable="false"><use href="#icon-search"></use></svg>
+                <input class="search-input" id="search" type="search" placeholder="Найти видео" autocomplete="off" spellcheck="false" aria-controls="episode-list" aria-keyshortcuts="Meta+F" title="Найти в этой папке (⌘F)">
+                <kbd class="search-key" aria-hidden="true">⌘F</kbd>
+                <button class="icon-button clear-search" id="clear-search" type="button" aria-label="Очистить поиск" title="Очистить поиск" hidden>
+                  <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-close"></use></svg>
+                </button>
+              </div>
+              <button class="button tool-button" id="choose-episodes" type="button" aria-expanded="false" aria-controls="selection-bar">Выбрать</button>
+            </div>
+            <p class="visually-hidden" id="search-status" role="status"></p>
+            <div class="selection-scope" id="selection-scope" hidden>
+              <label class="check-label">
+                <input id="choose-all" type="checkbox">
+                <span id="choose-all-label">Выбрать все</span>
+              </label>
+              <span class="selection-hint">Shift + клик — диапазон</span>
+            </div>
+            <div id="episode-list"></div>
+            <div class="empty-panel inline-empty" id="no-results" hidden>
+              <h3>Ничего не найдено</h3>
+              <p>Попробуйте другое название видео или раздела.</p>
+              <button class="button tool-button" id="reset-search" type="button">Сбросить поиск</button>
+            </div>
+          </section>
+
+          <div class="empty-panel inline-empty" id="no-videos" hidden>
+            <div class="empty-icon">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-folder"></use></svg>
+            </div>
+            <h2 id="no-videos-title"></h2>
+            <p id="no-videos-copy"></p>
+            <button class="button tool-button" id="retry-folder" type="button">Обновить список</button>
+          </div>
+        </div>
+      </main>
+      <div class="selection-bar" id="selection-bar" role="group" aria-label="Действия с выбранными видео" hidden>
+        <span class="selection-count" id="selection-count" role="status" aria-atomic="true">Выбрано: 0</span>
+        <div class="selection-actions">
+          <button class="button primary-button" id="mark-selection" type="button" disabled>Отметить просмотренными (0)</button>
+          <button class="button tool-button" id="selection-more" type="button" aria-haspopup="menu" aria-expanded="false"
+                  aria-controls="selection-menu" aria-label="Другие действия с выбранными видео" title="Другие действия с выбранными видео" disabled>
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-more"></use></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="episode-menu" id="folder-menu" role="menu" aria-label="Действия с коллекцией" hidden>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="clear-cache" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#icon-remove"></use></svg>
+        Удалить загрузки этой раздачи…
+      </button>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="refresh">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-refresh"></use></svg>
+        Обновить список
+      </button>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="remove">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-remove"></use></svg>
+        Убрать с Полки…
+      </button>
+    </div>
+    <div class="episode-menu" id="episode-menu" role="menu" aria-label="Действия с видео" hidden>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="play-from-start">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-play"></use></svg>
+        Смотреть с начала
+      </button>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="mark-watched">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-check"></use></svg>
+        Отметить просмотренным
+      </button>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="reset-progress">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-refresh"></use></svg>
+        Сбросить прогресс
+      </button>
+      <hr class="episode-menu-divider" role="separator">
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="enqueue" hidden>Загрузить серию</button>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="dequeue" hidden>Убрать из очереди</button>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="resume" hidden>Продолжить загрузки</button>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="delete" hidden>Удалить загрузку…</button>
+      <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="reveal">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-folder"></use></svg>
+        Показать в Finder
+      </button>
+    </div>
+    <div class="episode-menu" id="selection-menu" role="menu" aria-label="Другие действия с выбранными видео" tabindex="-1" hidden>
+      <button class="episode-menu-item" id="download-selection" type="button" role="menuitem" tabindex="-1" data-action="enqueue" hidden disabled>
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-torrent"></use></svg>
+        <span id="download-selection-label">Загрузить серии</span>
+      </button>
+      <button class="episode-menu-item" id="reset-selection" type="button" role="menuitem" tabindex="-1" data-action="reset-progress" disabled>
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-refresh"></use></svg>
+        <span id="reset-selection-label">Сбросить прогресс</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="dialog-backdrop" id="remove-overlay" hidden>
+    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="remove-title" aria-describedby="remove-name remove-path remove-description">
+      <h2 id="remove-title">Убрать папку с Полки?</h2>
+      <p class="dialog-name" id="remove-name" dir="auto"></p>
+      <p class="dialog-path" id="remove-path" dir="auto"></p>
+      <p class="dialog-description" id="remove-description">Папка исчезнет с Полки. Видео и другие файлы на диске останутся.</p>
+      <div class="dialog-actions">
+        <button class="button tool-button" id="cancel-remove" type="button">Отмена</button>
+        <button class="button danger-button" id="confirm-remove" type="button">Убрать папку</button>
+      </div>
+    </div>
+  </div>
+
+  <template id="folder-template">
+    <li>
+      <button class="folder-button" type="button">
+        <span class="folder-icon">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-folder"></use></svg>
+        </span>
+        <span class="folder-copy">
+          <span class="folder-name" dir="auto"></span>
+          <span class="folder-path" dir="auto" hidden></span>
+        </span>
+      </button>
+    </li>
+  </template>
+  <template id="episode-template">
+    <li class="episode-row">
+      <button class="episode-button" type="button">
+        <svg class="icon episode-file" aria-hidden="true" focusable="false"><use href="#icon-video-file"></use></svg>
+        <span class="visually-hidden">Воспроизвести: </span>
+        <span class="episode-title" dir="auto"></span>
+        <small class="download-state" hidden></small>
+        <span class="episode-status">
+          <svg class="icon watched-icon" aria-hidden="true" focusable="false" hidden><use href="#icon-check"></use></svg>
+          <span class="episode-status-label"></span>
+          <progress class="episode-progress" max="100" aria-hidden="true" hidden></progress>
+          <span class="visually-hidden episode-position" hidden></span>
+        </span>
+      </button>
+      <button class="icon-button episode-actions" type="button" aria-haspopup="menu"
+              aria-expanded="false" aria-controls="episode-menu" aria-label="Действия с видео" title="Действия с видео">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-more"></use></svg>
+      </button>
+    </li>
+  </template>
+</body>
+</html>

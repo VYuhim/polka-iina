@@ -1,0 +1,500 @@
+const { file, global: players, menu, preferences, utils } = iina;
+const {
+  PLAYER_LABEL, canAddFolder, continuationIndex, folderName, isInLibrary, pathKey, readFolders, readPreference,
+  scanFolder, writePreference,
+} = require("./library.js");
+const { createProgressStore } = require("./progress.js");
+const { makeTorrentEngine, readTorrents, removeMetadata, startupText } = require("./torrents.js");
+// The host's module loader resolves the installed (or development-linked)
+// bundle; relative paths in utils.exec are not relative to the plugin.
+const { path: windowModulePath, module: { createShelfWindow } } = __require__("./shelf-window.js");
+const shelf = createShelfWindow(handleWindowMessage, refresh, windowModulePath);
+const engine = makeTorrentEngine(windowModulePath, utils, file);
+
+let folders = readFolders(preferences);
+const torrents = readTorrents(preferences, file);
+// Retire the old web catalog and only its progress. Local folder progress uses
+// absolute paths and torrent progress has its own stable collection/file key.
+if (readPreference(preferences, "libraryVersion", 1) < 2) {
+  const saved = readPreference(preferences, "progress", {});
+  for (const path of Object.keys(saved)) {
+    if (/^https:\/\/[^#]+#polka-s\d+-e\d+$/.test(path)) delete saved[path];
+  }
+  preferences.set("progress", JSON.stringify(saved));
+  preferences.set("series", "[]");
+  writePreference(preferences, "libraryVersion", 2);
+}
+let pendingNotice = null;
+const progress = createProgressStore(preferences);
+const previousSelection = readPreference(preferences, "selectedFolder", null);
+const collectionKeys = () => [...folders, ...torrents.keys()];
+let selected = collectionKeys().includes(previousSelection) ? previousSelection : collectionKeys()[0] ?? null;
+if (selected !== previousSelection) writePreference(preferences, "selectedFolder", selected);
+let listing = { videos: [] };
+let lastBatch = null;
+let nextUndoToken = 0;
+let playerId = null;
+let appearance = null;
+let contextPlayer = null;
+let starting = null;
+let playing = null;
+
+function startupView() {
+  return starting ? { title: starting.title, text: starting.text } : null;
+}
+
+function showStartup(text, fraction) {
+  if (starting && text) starting.text = text;
+  if (starting?.handedOff && text) {
+    players.postMessage(playerId, "shelf-opening-status", { session: starting.id, text, fraction });
+  }
+  if (shelf.isReady()) shelf.postMessage("torrent-startup", { encoded: encodeURIComponent(JSON.stringify(startupView())) });
+}
+
+function cancelStart(replacing = false) {
+  const session = starting;
+  starting = null;
+  if (session) {
+    if (playing === session) playing = null;
+    if (session.handedOff && !replacing) players.postMessage(playerId, "shelf-cancel-open", { session: session.id });
+    session.close();
+    showStartup();
+  }
+}
+
+function streamFailed(session, reason) {
+  if (!session || playing !== session) return;
+  starting = null;
+  playing = null;
+  if (session.handedOff) players.postMessage(playerId, "shelf-cancel-open", { session: session.id });
+  session.close();
+  showStartup();
+  openShelf();
+  notify(reason);
+}
+
+function player() {
+  if (playerId === null) {
+    const id = players.createPlayerInstance({ label: PLAYER_LABEL, enablePlugins: true });
+    if (!Number.isInteger(id)) throw new Error("IINA не смогла создать окно плеера.");
+    playerId = id;
+  }
+  return playerId;
+}
+
+function selectFolder(path) {
+  if (selected === path) return;
+  cancelStart();
+  selected = path;
+  lastBatch = null;
+  writePreference(preferences, "selectedFolder", selected);
+}
+
+function sendState(batchResult) {
+  const episodes = listing.videos.map(({ id, title, section, path }) => ({
+    id, title, section, progress: progress.get(path),
+    download: torrents.has(selected) ? (engine.downloads.state.jobs[path] ?? {}) : null,
+  }));
+  const state = {
+    collections: [...folders.map((path) => ({ path, name: folderName(path) })),
+      ...Array.from(torrents.values(), ({ key: path, name }) => ({ path, name, torrent: true }))],
+    selected,
+    startup: startupView(),
+    playing: playing?.path,
+    diskPaused: engine.downloads.state.paused,
+    appearance,
+    episodes,
+    continuation: continuationIndex(episodes),
+    error: listing.error,
+    limited: listing.limited,
+    batchResult,
+  };
+
+  // Transport file-derived strings as data, not as part of the host's WebView script.
+  shelf.postMessage("state", { encoded: encodeURIComponent(JSON.stringify(state)) }, { appearance, hasFolders: state.collections.length > 0 });
+  if (pendingNotice && shelf.isReady()) {
+    shelf.postMessage("notice", { encoded: encodeURIComponent(pendingNotice) });
+    pendingNotice = null;
+  }
+}
+
+function refresh() {
+  if (torrents.has(selected)) engine.downloads.command("refresh",{hash:torrents.get(selected).hash}).catch((e)=>notify(e.message));
+  try {
+    listing = torrents.get(selected) ?? (selected ? scanFolder(file, selected) : { videos: [] });
+  } catch (error) {
+    iina.console.warn(`Не удалось прочитать папку: ${error}`);
+    listing = { videos: [], error: "Не удалось прочитать папку. Проверьте доступ IINA к файлам." };
+  }
+  sendState();
+  try {
+    // The ordinary player supplies IINA's theme and history even before a video is opened.
+    if (contextPlayer !== null) {
+      players.postMessage(contextPlayer, "shelf-context-request", { withHistory: folders.length > 0 });
+    }
+  } catch (error) {
+    iina.console.warn(`Не удалось прочитать оформление и историю IINA: ${error}`);
+  }
+}
+
+function notify(text) {
+  if (shelf.isReady()) shelf.postMessage("notice", { encoded: encodeURIComponent(text) });
+  else pendingNotice = text;
+}
+
+function saveTorrents() {
+  writePreference(preferences, "torrents", Array.from(torrents.values(), ({ hash }) => hash));
+}
+
+async function importTorrent(path) {
+  if (typeof path !== "string" || !path.startsWith("/") || !/\.torrent$/i.test(path)) {
+    notify("Выберите файл с расширением .torrent.");
+    return;
+  }
+  notify("Читаю список файлов раздачи…");
+  try {
+    const item = await engine.importFile(path);
+    const existing = torrents.has(item.key);
+    torrents.set(item.key, item);
+    saveTorrents();
+    selectFolder(item.key);
+    refresh();
+    notify(existing ? "Эта раздача уже на Полке. Торрент-файл обновлён."
+      : `«${item.name}» на Полке. Видео: ${item.videos.length}.`);
+  } catch (error) {
+    notify(error.message || "Не удалось добавить торрент-файл.");
+  }
+}
+
+async function chooseTorrent() {
+  const chosen = await utils.chooseFile("Добавить торрент с фильмом или сериалом", { allowedFileTypes: ["torrent"] });
+  if (typeof chosen === "string") { openShelf(); await importTorrent(chosen); }
+}
+
+async function addFolder() {
+  const chosen = await utils.chooseFile("Выберите папку с сериалом или курсом", { chooseDir: true });
+  addChosenFolder(chosen);
+}
+
+function addChosenFolder(chosen) {
+  if (typeof chosen !== "string") return;
+  const path = chosen.replace(/\/+$/u, "");
+  if (!canAddFolder(path)) {
+    notify("Выберите отдельную папку с видео, а не домашнюю папку или весь диск.");
+    return;
+  }
+  const existing = folders.find((entry) => pathKey(entry) === pathKey(path));
+  if (!existing) {
+    folders = [...folders, path];
+    writePreference(preferences, "folders", folders);
+  }
+  selectFolder(existing ?? path);
+  refresh();
+}
+
+function stopDownloadPlayback(path, id) {
+  if (playing?.key !== path || (id !== undefined && playing.path !== `${path}/${id}`)) return;
+  const s = playing;
+  players.postMessage(playerId, "shelf-cancel-open", { session: s.id });
+  if (starting === s) starting = null;
+  playing = null;
+  s.close();
+  showStartup();
+}
+
+async function removeFolder(path) {
+  const index = collectionKeys().indexOf(path);
+  if (index === -1) return;
+  const item = torrents.get(path);
+  if (item) {
+    stopDownloadPlayback(path);
+    await engine.downloads.command("purge", { hash: item.hash });
+    torrents.delete(path);
+    saveTorrents();
+    try { removeMetadata(file, item.hash); }
+    catch (error) { iina.console.warn(`Не удалось убрать копию метаданных: ${error}`); }
+  } else {
+    folders = folders.filter((entry) => entry !== path);
+    writePreference(preferences, "folders", folders);
+  }
+  const keys = collectionKeys();
+  if (selected === path) selectFolder(keys[Math.min(index, keys.length - 1)] ?? null);
+  refresh();
+}
+
+async function play(video, fromStart) {
+  if (starting?.path === video.path) {
+    starting.fromStart = fromStart;
+    showStartup();
+    return;
+  }
+  cancelStart(true);
+  const collection = selected;
+  const item = torrents.get(collection);
+  let session = null;
+  try {
+    if (item) {
+      session = engine.start(item, video.index, (status) => {
+        if (session && starting === session) showStartup(startupText(status), ["buffer","verify"].includes(status.phase) && status.goal ? status.received / status.goal : null);
+      }, (reason) => streamFailed(session, reason));
+      playing?.close();
+      starting = playing = Object.assign(session, { path: video.path, title: video.title, fromStart, text: "Ищу раздающих…" });
+      const id = player();
+      session.handedOff = true;
+      players.postMessage(id, "shelf-prepare", {
+        session: session.id, hash: item.hash, path: video.path, title: video.title, text: session.text,
+      });
+      shelf.close();
+      const base = await session.ready;
+      if (starting !== session) return;
+      players.postMessage(id, "shelf-stream", { session: session.id, base, position: progress.startPosition(video.path, session.fromStart) });
+    } else {
+      playing?.close();
+      playing = null;
+      players.postMessage(player(), "shelf-play", { collection, path: video.path, position: progress.startPosition(video.path, fromStart) });
+      shelf.close();
+    }
+  } catch (error) {
+    const reason = error.message || "IINA не смогла открыть видео.";
+    if (session) streamFailed(session, reason);
+    else notify(reason);
+  }
+}
+
+function episodeAction({ collection, id, action } = {}) {
+  if (selected !== collection || typeof id !== "string") return;
+  const video = listing.videos.find((item) => item.id === id);
+  if (!video) {
+    notify("Это видео больше не в списке.");
+    return;
+  }
+  if (!torrents.has(collection) && !file.exists(video.path)) {
+    refresh();
+    notify("Файл больше не найден. Список обновлён.");
+    return;
+  }
+  switch (action) {
+    case "play":
+    case "play-from-start":
+      play(video, action === "play-from-start");
+      break;
+    case "reveal":
+      if (!torrents.has(collection)) file.showInFinder(video.path);
+      else if (!engine.downloads.reveal(engine.downloads.state.jobs[video.path])) {
+        refresh(); notify("Локальный файл не найден. Его можно скачать снова.");
+      }
+      break;
+    case "enqueue": case "dequeue": case "delete": case "resume": {
+      const item = torrents.get(collection);
+      if (!item) return;
+      if (action === "delete") stopDownloadPlayback(collection, id);
+      engine.downloads.command(action, { hash: item.hash, index: video.index })
+        .catch((e) => notify(e.message));
+      break;
+    }
+  }
+}
+
+async function batchAction({ collection, request, action, ids, undoToken } = {}) {
+  if (!Number.isSafeInteger(request) || typeof collection !== "string") return;
+  const result = { collection, request, action };
+  try {
+    if (selected !== collection) {
+      result.error = "Папка изменилась. Выберите видео заново.";
+    } else if (action === "undo") {
+      if (!lastBatch || lastBatch.token !== undoToken) {
+        result.error = "Это действие уже нельзя отменить.";
+      } else {
+        result.changed = progress.undo(lastBatch.changes);
+        result.newer = lastBatch.changes.size - result.changed;
+        lastBatch = null;
+      }
+    } else if (["enqueue", "mark-watched", "reset-progress"].includes(action) && Array.isArray(ids) &&
+               ids.length && ids.every((id) => typeof id === "string")) {
+      // Resolve only IDs from the current listing; the WebView never supplies file paths to edit.
+      const remaining = new Set(ids);
+      const videos = listing.videos.filter(({ id }) => remaining.delete(id));
+      result.missing = remaining.size;
+      if (action === "enqueue") {
+        const item = torrents.get(collection);
+        if (!item) throw new Error("Групповая загрузка доступна только для торрента.");
+        const { added = 0 } = videos.length ? await engine.downloads.command("enqueue-batch", {
+          hash: item.hash, indices: videos.map((v) => v.index),
+        }) : {};
+        result.changed = added;
+        result.unchanged = videos.length - added;
+      } else {
+        const changes = progress.edit(action, videos);
+        result.changed = changes.size;
+        result.unchanged = videos.length - changes.size;
+        if (changes.size) lastBatch = { changes, action, token: ++nextUndoToken };
+      }
+    } else {
+      result.error = "Не удалось распознать групповое действие.";
+    }
+  } catch (error) {
+    iina.console.error(`Не удалось сохранить групповые изменения: ${error}`);
+    result.error = action === "enqueue" ? `Не удалось добавить серии в очередь: ${error.message}` : "Не удалось сохранить изменения на Полке.";
+  }
+  if (action !== "enqueue" && lastBatch && selected === collection) {
+    result.undo = { token: lastBatch.token, action: lastBatch.action };
+  }
+  sendState(result);
+}
+
+players.onMessage("shelf-context", ({ entries, theme } = {}) => {
+  if (theme === "light" || theme === "dark") appearance = theme;
+  if (Array.isArray(entries)) progress.importHistory(entries.filter(({ path }) => isInLibrary(path, folders)));
+  if (shelf.isOpen()) sendState();
+});
+
+players.onMessage("shelf-progress", ({ path, position, duration, watched, openedAt } = {}) => {
+  if (typeof path !== "string" || (!isInLibrary(path, folders) && !torrents.get(path.slice(0, path.lastIndexOf("/")))?.byPath.has(path)) ||
+      !Number.isFinite(position) || position < 0 ||
+      !Number.isFinite(duration) || duration <= 0 || !Number.isFinite(openedAt)) return;
+  progress.recordPlayback({ path, position, duration, watched, openedAt });
+});
+
+players.onMessage("shelf-stream-displayed", ({ session } = {}) => {
+  if (!session || starting?.id !== session) return;
+  starting.displayed();
+  starting = null;
+  showStartup();
+});
+
+players.onMessage("shelf-playback-closed", ({ collection, session } = {}) => {
+  if (session && session !== playing?.id) return;
+  if (session && session === starting?.id) {
+    starting = null;
+    showStartup();
+  }
+  if (session && session === playing?.id) { playing.close(); playing = null; }
+  if (shelf.isOpen()) {
+    sendState();
+    return;
+  }
+  if (collectionKeys().includes(collection)) selectFolder(collection);
+  openShelf();
+});
+
+players.onMessage("shelf-stream-error", ({ session } = {}) => {
+  if (playing?.id === session) streamFailed(playing, "IINA не смогла прочитать видео из раздачи.");
+});
+
+players.onMessage("shelf-user-cancel", ({ session } = {}) => {
+  if (!starting || session !== starting.id) return;
+  cancelStart();
+  openShelf();
+});
+
+players.onMessage("shelf-select-media", ({ session, index } = {}) => {
+  const s = playing;
+  const item = torrents.get(s?.key);
+  const video = item?.videos.find((v) => v.index === index);
+  if (!video || s.id !== session || s.path === video.path) return;
+  s.path = video.path;
+  engine.downloads.command("select", { hash: item.hash, session, index }).catch((e) => streamFailed(s, e.message));
+});
+players.onMessage("shelf-buffer", (sample) => {
+  if (!playing || playing.id !== sample?.session) return;
+  engine.downloads.command("buffer", sample).catch((e) => notify(e.message));
+});
+players.onMessage("shelf-frame", ({session, index}) => {
+  if (playing?.id === session) engine.downloads.command("displayed", {session,index}).catch((e) => notify(e.message));
+});
+players.onMessage("shelf-resume-downloads", ({session}) => {
+  if (playing?.id === session) engine.downloads.command("resume").catch((e) => {
+    players.postMessage(playerId, "shelf-disk-error", {session, text:e.message});
+  });
+});
+
+function handleWindowMessage(name, data = {}) {
+  switch (name) {
+    case "ready": refresh(); break;
+    case "refresh":
+      refresh();
+      if (selected && !listing.error) notify(`Список обновлён. Видео: ${listing.videos.length}.`);
+      break;
+    case "add": addFolder().catch(() => notify("Не удалось добавить папку.")); break;
+    case "folder-picked": addChosenFolder(data.path); break;
+    case "add-torrent": chooseTorrent().catch(() => notify("Не удалось открыть выбор торрент-файла.")); break;
+    case "torrent-picked": importTorrent(data.path); break;
+    case "cancel-start": cancelStart(); break;
+    case "clear-cache":
+      if (data.path===selected && torrents.has(selected)) {
+        stopDownloadPlayback(selected);
+        engine.downloads.command("purge",{hash:torrents.get(selected).hash})
+          .then(() => notify("Загрузки раздачи удалены. Таймкоды сохранены.")).catch((e) => notify(e.message));
+      }
+      break;
+    case "window-closing": if (!starting?.handedOff) cancelStart(); break;
+    case "select":
+      if (!collectionKeys().includes(data.path)) return;
+      selectFolder(data.path);
+      refresh();
+      break;
+    case "remove": removeFolder(data.path).catch((e) => notify(`Не удалось удалить загрузки: ${e.message}`)); break;
+    case "episode-action": episodeAction(data); break;
+    case "batch-action": batchAction(data); break;
+  }
+}
+
+// 1.5.1 has no plugin event for a bare app launch. Its global entry runs before
+// the ordinary players, and Finder batches open-file requests for 200 ms.
+// Let that batch run, then ask actual players (not our idle playback helper).
+const launchPlayers = new Set();
+let startupPending = true;
+let openedAtLaunch = false;
+let awaitingLaunchReplies = false;
+
+function openShelf() {
+  startupPending = false;
+  openedAtLaunch = false;
+  shelf.open();
+}
+
+players.onMessage("shelf-player-ready", (_, label) => {
+  if (typeof label !== "string") return;
+  contextPlayer ??= label;
+  if (startupPending) launchPlayers.add(label);
+});
+
+players.onMessage("shelf-launch-status", (busy, label) => {
+  if (busy === true) {
+    startupPending = false;
+    // A late external open wins over the automatically opened window. A shelf
+    // opened explicitly from the menu or after playback is never closed here.
+    if (openedAtLaunch) {
+      openedAtLaunch = false;
+      if (shelf.isOpen()) shelf.close();
+    }
+  } else if (busy === false && awaitingLaunchReplies && launchPlayers.delete(label) && !launchPlayers.size) {
+    awaitingLaunchReplies = false;
+    if (startupPending) {
+      startupPending = false;
+      openedAtLaunch = true;
+      shelf.open();
+    }
+  }
+});
+
+menu.addItem(menu.item("Открыть полку", openShelf));
+menu.addItem(menu.item("Добавить торрент…", () => handleWindowMessage("add-torrent")));
+
+engine.downloads.init((state) => {
+  if (shelf.isReady()) sendState();
+  if (!playing || state.session !== playing.id || !state.key) return;
+  const job = state.jobs[state.key];
+  players.postMessage(playerId, "shelf-download-state", { session: playing.id, path: state.key,
+    size: job.size, have: job.have, complete: job.state === "complete", ahead: state.ahead,
+    pos: state.pos, paused: state.paused && job.state !== "complete", need: job.need ?? 0 });
+}, notify);
+
+setTimeout(() => {
+  if (!startupPending || !launchPlayers.size) {
+    startupPending = false;
+    return;
+  }
+  awaitingLaunchReplies = true;
+  for (const label of launchPlayers) players.postMessage(label, "shelf-probe-launch", {});
+}, 550);
