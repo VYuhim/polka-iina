@@ -53,7 +53,7 @@
 
 ```sh
 sh native/build.sh
-"/Applications/IINA.app/Contents/MacOS/iina-plugin" pack "Полка.iinaplugin"
+"/Applications/IINA.app/Contents/MacOS/iina-plugin" pack "Polka.iinaplugin"
 ```
 
 Первая команда собирает окно медиатеки и торрент-движок для Intel и Apple Silicon. Вторая упаковывает плагин в `.iinaplgz`. Если нативные компоненты уже собраны и вы меняли только JavaScript или интерфейс, повторите только вторую команду.

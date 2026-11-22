@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-contents="../Полка.iinaplugin/ShelfWindow.app/Contents"
+contents="../Polka.iinaplugin/ShelfWindow.app/Contents"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/shelf-build.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$contents/MacOS" "$contents/Resources"
