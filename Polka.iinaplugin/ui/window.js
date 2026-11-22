@@ -44,6 +44,7 @@
     continueTitle: byId("continue-title"),
     continueSection: byId("continue-section"),
     continueTime: byId("continue-time"),
+    continueRow: byId("continue-row"),
     continuePlay: byId("continue-play"),
     continuePlayLabel: byId("continue-play-label"),
     episodes: byId("episodes"),
@@ -294,7 +295,7 @@
 
   function renderContinuation() {
     const episode = state.episodes[state.continuation];
-    ui.continuePlay.hidden = !episode;
+    ui.continueRow.hidden = !episode;
     if (!episode) return;
 
     const title = episodeTitle(episode);
@@ -444,7 +445,7 @@
     if (!d && el.hidden) return;
     const pct = d?.size ? Math.min(99, Math.floor(d.have * 100 / d.size)) : 0;
     let label = "", rate = "", eta = "";
-    if (d?.state === "complete") label = "✓ Скачано";
+    if (d?.state === "complete") label = "Скачано";
     else if (d?.state === "missing") label = "Файл перемещён";
     else if (d?.state === "error") label = "Ошибка загрузки";
     else if (state.diskPaused && (d?.order || d?.state === "playing")) label = `Мало места · ${pct}%`;
@@ -523,7 +524,7 @@
     ui.addFolder.hidden = false;
     ui.welcome.hidden = Boolean(collection);
     if (!collection) {
-      ui.continuePlay.hidden = true;
+      ui.continueRow.hidden = true;
       ui.episodes.hidden = true;
       ui.noVideos.hidden = true;
       episodeRows.clear();

@@ -225,8 +225,9 @@ button:disabled { cursor: default; }
   background: var(--continuation);
   text-align: start;
 }
-.resume-row:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .resume-play { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.resume-play:hover { filter: brightness(1.12); }
+.resume-play:active { filter: brightness(.92); }
 .resume-copy { flex: 1; }
 .resume-context { display: flex; gap: 3px; margin-bottom: 2px; color: var(--accent); font-size: 12px; line-height: 16px; }
 .resume-context > :first-child { flex: none; }
@@ -243,7 +244,8 @@ button:disabled { cursor: default; }
   display: flex;
   align-items: center;
   gap: 9px;
-  margin-bottom: 14px;
+  padding-block: 8px;
+  margin: -8px 0 6px;
   background: var(--window);
 }
 .episode-heading { flex: none; margin-right: auto; gap: 9px; }
@@ -289,7 +291,7 @@ button:disabled { cursor: default; }
   align-items: center;
   min-height: 38px;
   border-radius: 6px;
-  scroll-margin-block: 42px 6px;
+  scroll-margin-block: 52px 6px;
 }
 .app:not(.selecting) .episode-row:has([data-status="in-progress"]) { background: var(--header); }
 .app:not(.selecting) .episode-row:hover, .app:not(.selecting) .episode-row:focus-within { background: var(--control); }
@@ -378,19 +380,19 @@ button:disabled { cursor: default; }
 #selection-more { width: 30px; padding: 0; color: var(--quiet); }
 
 .notice-region { flex: none; max-height: 46%; overflow: auto; }
+.notice-region:has(.notice:not([hidden])) { margin-bottom: 8px; }
 .notice, .message { display: flex; align-items: center; gap: 9px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
 .notice { min-height: 44px; margin: 8px var(--gutter) 0; }
 .notice > .icon { color: var(--accent); }
 .notice p { flex: 1; min-width: 0; max-height: 5em; overflow: auto; }
-.notice .icon-button { width: 20px; background: transparent; }
+.notice .icon-button { width: 28px; height: 28px; border-radius: 50%; background: transparent; }
 .message { margin-bottom: 10px; }
 .message-warning > .icon, #disk-pause > .icon, #disk-pause strong { color: var(--warning); }
 #disk-pause { min-height: 58px; }
 #disk-pause-text { color: var(--secondary); font-size: 12px; line-height: 16px; }
-.workspace:has(.notice:not([hidden])) .content { padding-top: 9px; }
+.workspace:has(.notice:not([hidden])) .content { padding-top: 1px; }
 .workspace:has(.notice:not([hidden])) .collection-header { margin-bottom: 7px; }
 .workspace:has(.notice:not([hidden])) .resume-row { margin-bottom: 12px; }
-.workspace:has(.notice:not([hidden])) .episode-toolbar { margin-bottom: 4px; }
 .workspace:has(.notice:not([hidden])) .group-title { margin-bottom: 6px; }
 
 .empty-panel { display: flex; flex-direction: column; align-items: center; text-align: center; }
@@ -451,10 +453,10 @@ button:disabled { cursor: default; }
   .selection-hint { margin-right: 0; }
 }
 @media (max-width: 440px) {
-  .episode-toolbar { flex-wrap: wrap; gap: 9px 11px; margin-bottom: 12px; }
+  .episode-toolbar { flex-wrap: wrap; gap: 9px 11px; margin-bottom: 4px; }
   .episode-heading { flex: 1 1 100%; }
   .episode-toolbar .search { flex: 1; }
-  .episode-row { scroll-margin-top: 70px; }
+  .episode-row { scroll-margin-top: 82px; }
   .download-state { max-width: 40%; }
   .inline-empty { padding-top: 51px; }
   .selection-actions { margin-left: auto; }
