@@ -108,6 +108,7 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
     toolbar.displayMode = .iconOnly
     window.toolbarStyle = .unified
     window.toolbar = toolbar
+    window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 840, height: 568)), display: false)
     window.center()
     window.setFrameAutosaveName("ShelfLibrary")
     window.appearance = NSAppearance(named: .darkAqua)
@@ -189,7 +190,10 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
     guard let toolbar = window.toolbar else { return }
     if let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == add.itemIdentifier }) {
       if !visible { toolbar.removeItem(at: i) }
-    } else if visible { toolbar.insertItem(withItemIdentifier: add.itemIdentifier, at: toolbar.items.count) }
+    } else if visible {
+      let beforeTorrent = toolbar.items.firstIndex { $0.itemIdentifier == torrent.itemIdentifier }
+      toolbar.insertItem(withItemIdentifier: add.itemIdentifier, at: beforeTorrent ?? toolbar.items.count)
+    }
   }
 
   private func present() {

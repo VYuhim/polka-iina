@@ -1,5 +1,4 @@
-const createPopupMenu = (menu, onAction, preferAbove = false) => {
-  const buttons = [...menu.querySelectorAll("[data-action]")];
+const createPopupMenu = (menu, onAction, { preferAbove = false, alignStart = false } = {}) => {
   let target = null;
 
   function close(restoreFocus = false) {
@@ -16,7 +15,7 @@ const createPopupMenu = (menu, onAction, preferAbove = false) => {
     const gap = point ? 0 : 4;
     const rect = anchor.getBoundingClientRect();
     const { offsetWidth: width, offsetHeight: height } = menu;
-    const x = point?.x ?? rect.right - width;
+    const x = point?.x ?? (alignStart ? rect.left : rect.right - width);
     const below = (point?.y ?? rect.bottom) + gap;
     const above = (point?.y ?? rect.top) - gap - height;
     const fitsBelow = below + height <= window.innerHeight - margin;
@@ -26,7 +25,7 @@ const createPopupMenu = (menu, onAction, preferAbove = false) => {
   }
 
   function available() {
-    return buttons.filter((button) => !button.disabled && !button.hidden);
+    return [...menu.querySelectorAll("[data-action]:not([disabled]):not([hidden])")];
   }
 
   function bindTrigger(anchor) {
@@ -48,7 +47,8 @@ const createPopupMenu = (menu, onAction, preferAbove = false) => {
     anchor.setAttribute("aria-expanded", "true");
     menu.hidden = false;
     position(anchor, point);
-    (available()[0] ?? menu).focus({ preventScroll: true });
+    const items = available();
+    (items.find((item) => item.getAttribute("aria-checked") === "true") ?? items[0] ?? menu).focus();
   }
 
   menu.addEventListener("click", (event) => {

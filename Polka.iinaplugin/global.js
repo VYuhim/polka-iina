@@ -4,7 +4,7 @@ const {
   scanFolder, writePreference,
 } = require("./library.js");
 const { createProgressStore } = require("./progress.js");
-const { makeTorrentEngine, readTorrents, removeMetadata, startupText } = require("./torrents.js");
+const { makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
 // The host's module loader resolves the installed (or development-linked)
 // bundle; relative paths in utils.exec are not relative to the plugin.
 const { path: windowModulePath, module: { createShelfWindow } } = __require__("./shelf-window.js");
@@ -27,8 +27,15 @@ if (readPreference(preferences, "libraryVersion", 1) < 2) {
 let pendingNotice = null;
 const progress = createProgressStore(preferences);
 const previousSelection = readPreference(preferences, "selectedFolder", null);
-const collectionKeys = () => [...folders, ...torrents.keys()];
-let selected = collectionKeys().includes(previousSelection) ? previousSelection : collectionKeys()[0] ?? null;
+// Existing libraries keep their previous ordering. New sources join the same list, in import order.
+function readCollectionOrder() {
+  const sources = new Set([...folders, ...torrents.keys()]);
+  const saved = readPreference(preferences, "collectionOrder", []);
+  return new Set([...(Array.isArray(saved) ? saved.filter((key) => sources.has(key)) : []), ...sources]);
+}
+const collectionOrder = readCollectionOrder();
+function saveOrder() { writePreference(preferences, "collectionOrder", [...collectionOrder]); }
+let selected = collectionOrder.has(previousSelection) ? previousSelection : collectionOrder.values().next().value ?? null;
 if (selected !== previousSelection) writePreference(preferences, "selectedFolder", selected);
 let listing = { videos: [] };
 let lastBatch = null;
@@ -38,15 +45,18 @@ let appearance = null;
 let contextPlayer = null;
 let starting = null;
 let playing = null;
+let playbackSearch = null;
+let restoreSearch = null;
+let nextSearchToken = 0;
 
 function startupView() {
-  return starting ? { title: starting.title, text: starting.text } : null;
+  return starting ? { title: starting.title, ...starting.status } : null;
 }
 
-function showStartup(text, fraction) {
-  if (starting && text) starting.text = text;
-  if (starting?.handedOff && text) {
-    players.postMessage(playerId, "shelf-opening-status", { session: starting.id, text, fraction });
+function showStartup(status) {
+  if (starting && status) starting.status = status;
+  if (starting?.handedOff && status) {
+    players.postMessage(playerId, "shelf-opening-status", { session: starting.id, ...status });
   }
   if (shelf.isReady()) shelf.postMessage("torrent-startup", { encoded: encodeURIComponent(JSON.stringify(startupView())) });
 }
@@ -69,7 +79,7 @@ function streamFailed(session, reason) {
   if (session.handedOff) players.postMessage(playerId, "shelf-cancel-open", { session: session.id });
   session.close();
   showStartup();
-  openShelf();
+  returnToShelf(session.key);
   notify(reason);
 }
 
@@ -86,6 +96,7 @@ function selectFolder(path) {
   if (selected === path) return;
   cancelStart();
   selected = path;
+  restoreSearch = null;
   lastBatch = null;
   writePreference(preferences, "selectedFolder", selected);
 }
@@ -96,8 +107,8 @@ function sendState(batchResult) {
     download: torrents.has(selected) ? (engine.downloads.state.jobs[path] ?? {}) : null,
   }));
   const state = {
-    collections: [...folders.map((path) => ({ path, name: folderName(path) })),
-      ...Array.from(torrents.values(), ({ key: path, name }) => ({ path, name, torrent: true }))],
+    collections: Array.from(collectionOrder, (path) => torrents.has(path)
+      ? { path, name: torrents.get(path).name, torrent: true } : { path, name: folderName(path) }),
     selected,
     startup: startupView(),
     playing: playing?.path,
@@ -108,6 +119,7 @@ function sendState(batchResult) {
     error: listing.error,
     limited: listing.limited,
     batchResult,
+    restoreSearch,
   };
 
   // Transport file-derived strings as data, not as part of the host's WebView script.
@@ -156,11 +168,11 @@ async function importTorrent(path) {
     const item = await engine.importFile(path);
     const existing = torrents.has(item.key);
     torrents.set(item.key, item);
+    if (!existing) { collectionOrder.add(item.key); saveOrder(); }
     saveTorrents();
     selectFolder(item.key);
     refresh();
-    notify(existing ? "Эта раздача уже на Полке. Торрент-файл обновлён."
-      : `«${item.name}» на Полке. Видео: ${item.videos.length}.`);
+    if (existing) notify("Эта раздача уже на Полке. Торрент-файл обновлён.");
   } catch (error) {
     notify(error.message || "Не удалось добавить торрент-файл.");
   }
@@ -186,6 +198,8 @@ function addChosenFolder(chosen) {
   const existing = folders.find((entry) => pathKey(entry) === pathKey(path));
   if (!existing) {
     folders = [...folders, path];
+    collectionOrder.add(path);
+    saveOrder();
     writePreference(preferences, "folders", folders);
   }
   selectFolder(existing ?? path);
@@ -203,7 +217,7 @@ function stopDownloadPlayback(path, id) {
 }
 
 async function removeFolder(path) {
-  const index = collectionKeys().indexOf(path);
+  const index = [...collectionOrder].indexOf(path);
   if (index === -1) return;
   const item = torrents.get(path);
   if (item) {
@@ -217,7 +231,9 @@ async function removeFolder(path) {
     folders = folders.filter((entry) => entry !== path);
     writePreference(preferences, "folders", folders);
   }
-  const keys = collectionKeys();
+  collectionOrder.delete(path);
+  saveOrder();
+  const keys = [...collectionOrder];
   if (selected === path) selectFolder(keys[Math.min(index, keys.length - 1)] ?? null);
   refresh();
 }
@@ -235,14 +251,14 @@ async function play(video, fromStart) {
   try {
     if (item) {
       session = engine.start(item, video.index, (status) => {
-        if (session && starting === session) showStartup(startupText(status), ["buffer","verify"].includes(status.phase) && status.goal ? status.received / status.goal : null);
+        if (session && starting === session) showStartup(startupDetails(status));
       }, (reason) => streamFailed(session, reason));
       playing?.close();
-      starting = playing = Object.assign(session, { path: video.path, title: video.title, fromStart, text: "Ищу раздающих…" });
+      starting = playing = Object.assign(session, { path: video.path, title: video.title, fromStart, status: { text: "Ищу раздающих…" } });
       const id = player();
       session.handedOff = true;
       players.postMessage(id, "shelf-prepare", {
-        session: session.id, hash: item.hash, path: video.path, title: video.title, text: session.text,
+        session: session.id, hash: item.hash, path: video.path, title: video.title, ...session.status,
       });
       shelf.close();
       const base = await session.ready;
@@ -261,7 +277,7 @@ async function play(video, fromStart) {
   }
 }
 
-function episodeAction({ collection, id, action } = {}) {
+function episodeAction({ collection, id, action, query } = {}) {
   if (selected !== collection || typeof id !== "string") return;
   const video = listing.videos.find((item) => item.id === id);
   if (!video) {
@@ -276,6 +292,7 @@ function episodeAction({ collection, id, action } = {}) {
   switch (action) {
     case "play":
     case "play-from-start":
+      playbackSearch = typeof query === "string" && query.trim() ? { collection, query } : null;
       play(video, action === "play-from-start");
       break;
     case "reveal":
@@ -369,12 +386,7 @@ players.onMessage("shelf-playback-closed", ({ collection, session } = {}) => {
     showStartup();
   }
   if (session && session === playing?.id) { playing.close(); playing = null; }
-  if (shelf.isOpen()) {
-    sendState();
-    return;
-  }
-  if (collectionKeys().includes(collection)) selectFolder(collection);
-  openShelf();
+  returnToShelf(collection);
 });
 
 players.onMessage("shelf-stream-error", ({ session } = {}) => {
@@ -383,8 +395,9 @@ players.onMessage("shelf-stream-error", ({ session } = {}) => {
 
 players.onMessage("shelf-user-cancel", ({ session } = {}) => {
   if (!starting || session !== starting.id) return;
+  const collection = starting.key;
   cancelStart();
-  openShelf();
+  returnToShelf(collection);
 });
 
 players.onMessage("shelf-select-media", ({ session, index } = {}) => {
@@ -420,6 +433,9 @@ function handleWindowMessage(name, data = {}) {
     case "add-torrent": chooseTorrent().catch(() => notify("Не удалось открыть выбор торрент-файла.")); break;
     case "torrent-picked": importTorrent(data.path); break;
     case "cancel-start": cancelStart(); break;
+    case "resume-downloads":
+      if (engine.downloads.state.paused) engine.downloads.command("resume").catch((e) => notify(e.message));
+      break;
     case "clear-cache":
       if (data.path===selected && torrents.has(selected)) {
         stopDownloadPlayback(selected);
@@ -429,7 +445,7 @@ function handleWindowMessage(name, data = {}) {
       break;
     case "window-closing": if (!starting?.handedOff) cancelStart(); break;
     case "select":
-      if (!collectionKeys().includes(data.path)) return;
+      if (!collectionOrder.has(data.path)) return;
       selectFolder(data.path);
       refresh();
       break;
@@ -447,10 +463,23 @@ let startupPending = true;
 let openedAtLaunch = false;
 let awaitingLaunchReplies = false;
 
-function openShelf() {
+function openShelf(search) {
+  restoreSearch = search && search.collection === selected && typeof search.query === "string"
+    ? { query: search.query, token: ++nextSearchToken } : null;
   startupPending = false;
   openedAtLaunch = false;
   shelf.open();
+}
+
+function returnToShelf(collection) {
+  const search = playbackSearch;
+  playbackSearch = null;
+  if (shelf.isOpen()) {
+    sendState();
+    return;
+  }
+  if (collectionOrder.has(collection)) selectFolder(collection);
+  openShelf(search);
 }
 
 players.onMessage("shelf-player-ready", (_, label) => {

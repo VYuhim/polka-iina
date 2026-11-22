@@ -12,10 +12,6 @@
 </head>
 <body>
   <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
-    <symbol id="icon-shelf" viewBox="0 0 24 24">
-      <rect x="4.5" y="5" width="15" height="10.5" rx="2.4"/>
-      <path d="M5.5 19h13m-8-11 4 2.25-4 2.25Z" fill="currentColor" stroke-width="1"/>
-    </symbol>
     <symbol id="icon-folder" viewBox="0 0 24 24">
       <path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.4a2 2 0 0 1 1.4.6l1.5 1.4H18A2.5 2.5 0 0 1 20.5 9v8A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17Z"/>
     </symbol>
@@ -24,8 +20,11 @@
       <path fill="#fff" opacity=".55" stroke="none" d="M14 2v5h5z"/>
       <path fill="#fff" stroke="none" d="M10 10.5a.5.5 0 0 1 .75-.43l4.3 2.5a.5.5 0 0 1 0 .86l-4.3 2.5a.5.5 0 0 1-.75-.43z"/>
     </symbol>
-    <symbol id="icon-resume" viewBox="0 0 24 24">
-      <path d="M3.5 10a8.5 8.5 0 1 1 1.6 7.5M1.5 8.5l2 3 3-2M12 7v5l3.5 2"/>
+    <symbol id="icon-chevron" viewBox="0 0 20 20">
+      <path d="m5.5 8 4.5 4.5L14.5 8"/>
+    </symbol>
+    <symbol id="icon-warning" viewBox="0 0 20 20">
+      <path d="m10 2 8 15H2ZM10 7v4m0 3h.01"/>
     </symbol>
     <symbol id="icon-plus" viewBox="0 0 24 24">
       <path d="M12 5v14M5 12h14"/>
@@ -67,16 +66,14 @@
     <p class="visually-hidden" id="feedback-status" role="status"></p>
     <header class="library-header">
       <div class="brand">
-        <img class="brand-mark" src="iina.png" width="54" height="54" alt="">
+        <img class="brand-mark" src="iina.png" width="42" height="42" alt="">
         <div>
           <p class="brand-name">Полка</p>
           <p class="brand-caption">Медиатека IINA</p>
         </div>
       </div>
       <div class="library-actions">
-        <button class="button" id="add-torrent" type="button" disabled>
-          <svg class="icon" aria-hidden="true"><use href="#icon-torrent"></use></svg>Добавить торрент
-        </button>
+        <button class="button" id="add-torrent" type="button" title="Добавить торрент (⌘O)" disabled>Добавить торрент</button>
         <button class="button add-button" id="add-folder" type="button" title="Добавить папку" disabled>
           <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-plus"></use></svg>
           <span class="visually-hidden">Добавить папку</span>
@@ -90,6 +87,10 @@
         <span class="sidebar-count" id="folder-count" aria-hidden="true" hidden></span>
       </div>
       <ul class="folder-list" id="folder-list" role="list" aria-labelledby="folders-heading" hidden></ul>
+      <div class="shortcuts">
+        <button id="find-shortcut" type="button"><kbd>⌘F</kbd>Найти видео</button>
+        <button id="torrent-shortcut" type="button"><kbd>⌘O</kbd>Добавить торрент</button>
+      </div>
     </aside>
 
     <div class="workspace">
@@ -98,6 +99,11 @@
           <svg class="icon" aria-hidden="true"><use href="#icon-torrent"></use></svg>
           <p><strong id="startup-title" dir="auto"></strong><br><span id="startup-text"></span></p>
           <button class="button tool-button" id="cancel-start" type="button">Отменить запуск</button>
+        </div>
+        <div class="notice" id="disk-pause" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#icon-warning"></use></svg>
+          <p><strong>Загрузка на паузе</strong><br><span id="disk-pause-text"></span></p>
+          <button class="button tool-button" id="resume-downloads" type="button">Продолжить загрузки</button>
         </div>
         <div class="notice" id="notice" hidden>
           <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-info"></use></svg>
@@ -113,12 +119,15 @@
         <div class="content">
           <header class="collection-header" id="collection-header" hidden>
             <div class="collection-copy">
+              <p class="eyebrow collection-kind" id="collection-kind"></p>
               <h1 class="collection-title" id="collection-title" dir="auto" tabindex="-1"></h1>
-              <div class="compact-folders">
-                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-folder"></use></svg>
-                <select id="folder-picker" aria-label="Коллекция на Полке"></select>
-              </div>
-              <p class="collection-summary" id="collection-summary"></p>
+              <button class="compact-folders" id="folder-picker" type="button" aria-haspopup="menu"
+                      aria-expanded="false" aria-controls="collection-menu">
+                <svg class="icon folder-icon" aria-hidden="true"><use id="picker-icon" href="#icon-folder"></use></svg>
+                <span class="folder-name" id="picker-name" dir="auto"></span>
+                <svg class="icon chevron" aria-hidden="true"><use href="#icon-chevron"></use></svg>
+              </button>
+              <p class="collection-summary"><span class="compact-source" id="compact-source" hidden>Торрент · </span><span id="collection-summary"></span></p>
             </div>
             <button class="icon-button folder-actions" id="folder-actions" type="button" aria-label="Действия с коллекцией" title="Действия с коллекцией"
                     aria-haspopup="menu" aria-expanded="false" aria-controls="folder-menu">
@@ -136,23 +145,25 @@
           </p>
 
           <div class="empty-panel welcome" id="welcome">
-            <div class="empty-icon">
-              <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-shelf"></use></svg>
-            </div>
+            <img src="empty-shelf.svg" width="196" height="137" alt="">
             <h1 id="welcome-title" tabindex="-1">Открываем Полку</h1>
             <p id="welcome-copy">Загружаем папки и прогресс просмотра.</p>
-            <button class="button primary-button" id="welcome-action" type="button" hidden>
-              <span id="welcome-action-label"></span>
-            </button>
+            <div class="welcome-actions">
+              <button class="button primary-button" id="welcome-action" type="button" hidden>
+                <span id="welcome-action-label"></span>
+              </button>
+              <button class="button" id="welcome-torrent" type="button" hidden>Добавить торрент</button>
+            </div>
           </div>
 
           <button class="resume-row" id="continue-play" type="button" hidden>
-            <svg class="icon" aria-hidden="true" focusable="false"><use id="continue-icon" href="#icon-play"></use></svg>
+            <span class="resume-play"><svg class="icon" aria-hidden="true"><use href="#icon-play"></use></svg></span>
             <span class="resume-copy">
               <span class="resume-context"><span id="continue-play-label"></span><span class="resume-section" id="continue-section" dir="auto" hidden></span></span>
               <span class="resume-title" id="continue-title" dir="auto"></span>
             </span>
             <span class="resume-time" id="continue-time"></span>
+            <img class="resume-art" src="film-still.svg" width="144" height="78" alt="">
           </button>
 
           <section class="episodes" id="episodes" aria-labelledby="episodes-heading" hidden>
@@ -162,9 +173,9 @@
                 <span class="episode-count" id="episode-count" hidden></span>
               </div>
               <div class="search">
-                <label class="visually-hidden" for="search">Поиск видео и разделов в этой папке</label>
+                <label class="visually-hidden" for="search">Поиск видео и разделов в коллекции</label>
                 <svg class="icon search-icon" aria-hidden="true" focusable="false"><use href="#icon-search"></use></svg>
-                <input class="search-input" id="search" type="search" placeholder="Найти видео" autocomplete="off" spellcheck="false" aria-controls="episode-list" aria-keyshortcuts="Meta+F" title="Найти в этой папке (⌘F)">
+                <input class="search-input" id="search" type="search" placeholder="Найти видео" autocomplete="off" spellcheck="false" aria-controls="episode-list" aria-keyshortcuts="Meta+F" title="Найти в коллекции (⌘F)">
                 <kbd class="search-key" aria-hidden="true">⌘F</kbd>
                 <button class="icon-button clear-search" id="clear-search" type="button" aria-label="Очистить поиск" title="Очистить поиск" hidden>
                   <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-close"></use></svg>
@@ -182,6 +193,7 @@
             </div>
             <div id="episode-list"></div>
             <div class="empty-panel inline-empty" id="no-results" hidden>
+              <div class="empty-icon"><svg class="icon" aria-hidden="true"><use href="#icon-search"></use></svg></div>
               <h3>Ничего не найдено</h3>
               <p>Попробуйте другое название видео или раздела.</p>
               <button class="button tool-button" id="reset-search" type="button">Сбросить поиск</button>
@@ -210,6 +222,7 @@
       </div>
     </div>
 
+    <ul class="episode-menu collection-menu" id="collection-menu" role="menu" aria-label="Выбрать коллекцию" hidden></ul>
     <div class="episode-menu" id="folder-menu" role="menu" aria-label="Действия с коллекцией" hidden>
       <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="clear-cache" hidden>
         <svg class="icon" aria-hidden="true"><use href="#icon-remove"></use></svg>
@@ -219,6 +232,7 @@
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-refresh"></use></svg>
         Обновить список
       </button>
+      <hr class="episode-menu-divider" role="separator">
       <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="remove">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-remove"></use></svg>
         Убрать с Полки…
@@ -264,7 +278,7 @@
       <h2 id="remove-title">Убрать папку с Полки?</h2>
       <p class="dialog-name" id="remove-name" dir="auto"></p>
       <p class="dialog-path" id="remove-path" dir="auto"></p>
-      <p class="dialog-description" id="remove-description">Папка исчезнет с Полки. Видео и другие файлы на диске останутся.</p>
+      <p class="dialog-description" id="remove-description"></p>
       <div class="dialog-actions">
         <button class="button tool-button" id="cancel-remove" type="button">Отмена</button>
         <button class="button danger-button" id="confirm-remove" type="button">Убрать папку</button>
@@ -290,8 +304,9 @@
       <button class="episode-button" type="button">
         <svg class="icon episode-file" aria-hidden="true" focusable="false"><use href="#icon-video-file"></use></svg>
         <span class="visually-hidden">Воспроизвести: </span>
+        <span class="episode-number" aria-hidden="true"></span>
         <span class="episode-title" dir="auto"></span>
-        <small class="download-state" hidden></small>
+        <small class="download-state" hidden><span class="download-label"></span><span class="download-rate"></span><span class="download-eta"></span></small>
         <span class="episode-status">
           <svg class="icon watched-icon" aria-hidden="true" focusable="false" hidden><use href="#icon-check"></use></svg>
           <span class="episode-status-label"></span>

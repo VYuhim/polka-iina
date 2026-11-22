@@ -50,7 +50,6 @@ function createOpeningView({ core, event, file, mpv, overlay, utils }, modulePat
       mpv.set("file-local-options/resume-playback", "no");
       mpv.set("file-local-options/ytdl", "no");
     },
-    update(text, fraction) { if (state && !state.compact) { Object.assign(state,{text,fraction}); mount(); } },
     metrics(values) { if (state) { Object.assign(state,values); mount(); } },
     buffer(values) { state = { ...values, compact:true }; mount(); },
     hideBuffer() { if (state?.compact) {state=null;render();} },

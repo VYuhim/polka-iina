@@ -9,10 +9,15 @@
     folderList: byId("folder-list"),
     folderSidebar: byId("folder-sidebar"),
     folderPicker: byId("folder-picker"),
+    collectionMenu: byId("collection-menu"),
+    pickerIcon: byId("picker-icon"),
+    pickerName: byId("picker-name"),
     folderTemplate: byId("folder-template"),
     workspace: byId("workspace-scroll"),
     collectionHeader: byId("collection-header"),
     collectionTitle: byId("collection-title"),
+    collectionKind: byId("collection-kind"),
+    compactSource: byId("compact-source"),
     collectionSummary: byId("collection-summary"),
     folderActions: byId("folder-actions"),
     retryFolder: byId("retry-folder"),
@@ -28,13 +33,15 @@
     startupTitle: byId("startup-title"),
     startupText: byId("startup-text"),
     cancelStart: byId("cancel-start"),
+    diskPause: byId("disk-pause"),
+    diskPauseText: byId("disk-pause-text"),
     welcome: byId("welcome"),
     welcomeTitle: byId("welcome-title"),
     welcomeCopy: byId("welcome-copy"),
     welcomeAction: byId("welcome-action"),
     welcomeActionLabel: byId("welcome-action-label"),
+    welcomeTorrent: byId("welcome-torrent"),
     continueTitle: byId("continue-title"),
-    continueIcon: byId("continue-icon"),
     continueSection: byId("continue-section"),
     continueTime: byId("continue-time"),
     continuePlay: byId("continue-play"),
@@ -62,6 +69,8 @@
 
   const formatCount = new Intl.NumberFormat("ru-RU");
   const folderButtons = new Map();
+  const collectionMenu = createPopupMenu(ui.collectionMenu, chooseFolder, { alignStart: true });
+  collectionMenu.bindTrigger(ui.folderPicker);
   const episodeRows = new Map();
   const episodeMenu = createEpisodeMenu(ui.episodeMenu, (command) => {
     if (command.action === "mark-watched" || command.action === "reset-progress") {
@@ -69,7 +78,7 @@
     } else if (command.action === "delete") {
       openRemove("delete", command.id);
     } else {
-      send("episode-action", command);
+      send("episode-action", { ...command, query: ui.search.value });
     }
   });
   const folderMenu = createPopupMenu(byId("folder-menu"), (action) => {
@@ -86,9 +95,11 @@
   let noticeUndo = null;
   let nextRequest = 0;
   let pendingBatch = null;
+  let restoredSearchToken = null;
   const picker = createSelectionControls({
     list: ui.episodeList,
     rows: episodeRows,
+    focusRow: focusEpisode,
     episodes: () => state?.episodes ?? [],
     redraw: renderEpisodes,
     apply: (action, ids) => requestBatch(action, { ids }),
@@ -132,7 +143,7 @@
         ui.feedbackStatus.textContent = `Открываю ${value.title}`;
       }
       ui.startupTitle.textContent = value.title;
-      ui.startupText.textContent = value.text;
+      ui.startupText.textContent = value.fragment ? `${value.text} · Первый фрагмент: ${value.fragment}` : value.text;
     }
     ui.startup.hidden = !active;
   }
@@ -181,6 +192,7 @@
     ui.welcomeCopy.textContent = copy;
     ui.welcomeActionLabel.textContent = label;
     ui.welcomeAction.hidden = command === null;
+    ui.welcomeTorrent.hidden = command !== "add";
     ui.addFolder.hidden = command === "add";
   }
 
@@ -209,9 +221,10 @@
     const folders = state.collections;
     const unchanged = previous && previous.collections.length === folders.length
       && previous.collections.every((folder, index) =>
-        folder.path === folders[index].path && folder.name === folders[index].name);
+        folder.path === folders[index].path && folder.name === folders[index].name && folder.torrent === folders[index].torrent);
 
     if (!unchanged) {
+      collectionMenu.close(true);
       const names = new Map();
       for (const folder of folders) {
         const name = folderName(folder);
@@ -229,7 +242,6 @@
         button.dataset.path = folder.path;
         button.title = `${name}\n${folder.path}`;
         row.querySelector(".folder-name").textContent = name;
-        const option = new Option(name, folder.path);
         if (folder.torrent) {
           button.title = `${name} · Торрент`;
           row.querySelector(".folder-icon use").setAttribute("href", "#icon-torrent");
@@ -240,27 +252,36 @@
           const pathLabel = row.querySelector(".folder-path");
           pathLabel.textContent = folder.torrent ? `Торрент · ${folder.path.split("/").pop().slice(0, 8)}` : prefix + parent.slice(-2).join("/");
           pathLabel.hidden = false;
-          option.textContent = `${name} — ${pathLabel.textContent}`;
         }
-        folderButtons.set(folder.path, button);
+        const option = row.cloneNode(true);
+        option.setAttribute("role", "none");
+        const menuItem = option.querySelector("button");
+        menuItem.setAttribute("role", "menuitemradio");
+        menuItem.setAttribute("aria-checked", "false");
+        menuItem.tabIndex = -1;
+        menuItem.dataset.action = folder.path;
+        folderButtons.set(folder.path, { button, menuItem });
         fragment.append(row);
         options.append(option);
       }
       ui.folderList.replaceChildren(fragment);
-      ui.folderPicker.replaceChildren(options);
+      ui.collectionMenu.replaceChildren(options);
       ui.folderList.hidden = folders.length === 0;
       ui.folderList.scrollLeft = scrollLeft;
       ui.folderList.scrollTop = scrollTop;
-      ui.folderCount.textContent = formatCount.format(folders.length);
+      ui.folderCount.textContent = String(folders.length).padStart(2, "0");
       ui.folderCount.hidden = folders.length === 0;
       ui.folderSidebar.hidden = folders.length === 0;
     }
 
     if (previous && previous.selected !== state.selected) {
-      folderButtons.get(previous.selected)?.removeAttribute("aria-current");
+      const old = folderButtons.get(previous.selected);
+      old?.button.removeAttribute("aria-current");
+      old?.menuItem.setAttribute("aria-checked", "false");
     }
-    folderButtons.get(state.selected)?.setAttribute("aria-current", "true");
-    if (state.selected !== null) ui.folderPicker.value = state.selected;
+    const current = folderButtons.get(state.selected);
+    current?.button.setAttribute("aria-current", "true");
+    current?.menuItem.setAttribute("aria-checked", "true");
   }
 
   function formatTime(seconds) {
@@ -286,7 +307,6 @@
     const action = resume ? "Возобновить" : progress?.watched ? "Смотреть снова"
       : state.episodes.some((item) => item.progress?.watched) ? "Смотреть дальше" : "Смотреть";
     ui.continuePlayLabel.textContent = action;
-    ui.continueIcon.setAttribute("href", resume ? "#icon-resume" : "#icon-play");
     ui.continueTime.hidden = !resume;
     ui.continueTime.textContent = resume ? formatTime(progress.position) : "";
     ui.continuePlay.setAttribute("aria-label", `${action}: ${ui.continuePlay.title}${resume ? `, с ${ui.continueTime.textContent}` : ", с начала"}`);
@@ -384,6 +404,7 @@
       row.dataset.index = String(index);
       row.dataset.id = episode.id;
       button.title = title;
+      row.querySelector(".episode-number").textContent = String(index + 1).padStart(2, "0");
       row.querySelector(".episode-title").textContent = title;
       row.querySelector(".episode-actions").setAttribute("aria-label", `Действия с видео: ${title}`);
       renderEpisodeStatus(button, episode.progress);
@@ -400,41 +421,53 @@
     ui.clearSearch.hidden = !ui.search.value;
     ui.app.classList.toggle("filtering", words.length > 0);
     ui.episodesHeading.textContent = words.length ? "Найдено" : "Все видео";
-    ui.episodeCount.textContent = words.length ? `${visible} из ${total}` : "";
-    ui.episodeCount.hidden = !words.length;
+    ui.episodeCount.textContent = words.length ? `${visible} из ${total}` : total;
+    ui.episodeCount.hidden = false;
     ui.searchStatus.textContent = words.length ? `Найдено: ${visible} из ${total}.` : "";
     picker.listChanged(words.length > 0, state.limited);
   }
 
   const speedNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
-  function transferLabel(d, pct) {
-    const progress = `↓ ${pct}%`;
-    if (!(d.rate > 0)) return `${progress} · ${d.timed ? "жду данные" : "считаю…"}`;
+  function transferDetails(d) {
+    if (!(d.rate > 0)) return ["", d.timed ? "жду данные" : "считаю…"];
     const speed = d.rate >= 1048576 ? `${speedNumber.format(d.rate / 1048576)} МиБ/с`
       : d.rate >= 1024 ? `${speedNumber.format(d.rate / 1024)} КиБ/с` : `${d.rate} Б/с`;
-    if (!d.timed) return `${progress} · ${speed} · считаю…`;
+    if (!d.timed) return [speed, "считаю…"];
     const seconds = Math.max(1, Math.ceil((d.size - d.have) / d.rate));
     const minutes = Math.ceil(seconds / 60);
     const eta = seconds < 60 ? `${seconds} с` : minutes < 60 ? `${minutes} мин`
       : minutes < 1440 ? `${Math.floor(minutes / 60)} ч ${minutes % 60} мин` : `${Math.ceil(minutes / 1440)} дн.`;
-    return `${progress} · ${speed} · ≈ ${eta}`;
+    return [speed, `≈ ${eta}`];
   }
-  function downloadStatus(row,d) {
-    const el=row.querySelector(".download-state");
-    if (!el) return;
-    const pct=d?.size? Math.min(99,Math.floor(d.have*100/d.size)):0;
-    let label="";
-    if (d?.state==="complete") label="✓ Скачано";
-    else if (d?.state==="missing") label="Файл перемещён";
-    else if (d?.state==="error") label="Ошибка загрузки";
-    else if (state.diskPaused && d && (d.order || d.state==="playing")) label=`Мало места · ${pct}%`;
-    else if (d?.state==="waiting") label=`Жду раздающих · ${pct}%`;
-    else if (d?.state==="loading" || d?.state==="playing") label=transferLabel(d,pct);
-    else if (d?.order) label=`В очереди · ${pct}%`;
-    else if (d?.have) label=`На диске: ${pct}%`;
-    el.textContent=label;el.hidden=!label;
-    el.title=d?.reason || (d?.need ? `Для полной загрузки освободите ещё ${(d.need/1073741824).toFixed(2)} ГиБ` : label);
+  function downloadStatus(row, d) {
+    const el = row.querySelector(".download-state");
+    if (!d && el.hidden) return;
+    const pct = d?.size ? Math.min(99, Math.floor(d.have * 100 / d.size)) : 0;
+    let label = "", rate = "", eta = "";
+    if (d?.state === "complete") label = "✓ Скачано";
+    else if (d?.state === "missing") label = "Файл перемещён";
+    else if (d?.state === "error") label = "Ошибка загрузки";
+    else if (state.diskPaused && (d?.order || d?.state === "playing")) label = `Мало места · ${pct}%`;
+    else if (d?.state === "waiting") label = `Жду раздающих · ${pct}%`;
+    else if (d?.state === "loading" || d?.state === "playing") {
+      label = `↓ ${pct}%`;
+      [rate, eta] = transferDetails(d);
+    } else if (d?.order) label = `В очереди · ${pct}%`;
+    else if (d?.have) label = `На диске: ${pct}%`;
+    el.querySelector(".download-label").textContent = label;
+    el.querySelector(".download-rate").textContent = rate ? ` · ${rate}` : "";
+    el.querySelector(".download-eta").textContent = eta ? ` · ${eta}` : "";
+    el.dataset.state = d?.state ?? "";
+    el.title = [el.textContent, d?.reason || (d?.need ? `Для полной загрузки освободите ещё ${spaceAmount(d.need)} ГиБ` : "")].filter(Boolean).join("\n");
+    el.hidden = !label;
   }
+
+  function spaceAmount(bytes) {
+    return (bytes / 1073741824).toLocaleString("ru", { maximumFractionDigits: 2 });
+  }
+
+  const transferFields = ["state", "order", "size", "have", "rate", "timed", "need", "reason"];
+
   function updateEpisodes(previous) {
     const episodes = state.episodes;
     const oldEpisodes = previous?.episodes;
@@ -452,7 +485,13 @@
       const index = Number(row.dataset.index);
       const before = oldEpisodes[index].progress;
       const after = episodes[index].progress;
-      downloadStatus(row,episodes[index].download);
+      // A live snapshot can arrive every second; only touch the few active transfers.
+      const download = episodes[index].download;
+      const oldDownload = oldEpisodes[index].download;
+      if (download !== oldDownload && (previous.diskPaused !== state.diskPaused ||
+          transferFields.some((key) => oldDownload?.[key] !== download?.[key]))) {
+        downloadStatus(row, download);
+      }
       if (Boolean(before) !== Boolean(after) || before?.watched !== after?.watched
         || before?.position !== after?.position || before?.duration !== after?.duration) {
         renderEpisodeStatus(row.querySelector(".episode-button"), after);
@@ -472,6 +511,15 @@
     }
 
     ui.collectionHeader.hidden = !collection;
+    const pauseWasHidden = ui.diskPause.hidden;
+    ui.diskPause.hidden = !(collection?.torrent && state.diskPaused);
+    if (!ui.diskPause.hidden) {
+      const need = state.episodes.reduce((max, e) => Math.max(max, e.download?.need || 0), 0);
+      const detail = (need ? `Освободите ещё ${spaceAmount(need)} ГиБ.` : "Проверьте свободное место.") + " Резерв на диске — 2 ГиБ.";
+      if (ui.diskPauseText.textContent !== detail) ui.diskPauseText.textContent = detail;
+      if (pauseWasHidden) ui.feedbackStatus.textContent = `Загрузка на паузе. ${detail} Затем нажмите «Продолжить загрузки».`;
+    }
+    byId("find-shortcut").disabled = !state.episodes.length;
     ui.addFolder.hidden = false;
     ui.welcome.hidden = Boolean(collection);
     if (!collection) {
@@ -485,7 +533,7 @@
       } else {
         showWelcome(
           "Полка пока пуста",
-          "Добавьте папку с видео или нажмите ↓ в шапке, чтобы смотреть фильм или сериал из .torrent. Полка запомнит место остановки.",
+          "Добавьте папку с видео или файл .torrent.\nПолка запомнит, на какой серии и секунде вы остановились.",
           "add",
           "Добавить папку",
         );
@@ -496,9 +544,14 @@
     const title = folderName(collection);
     ui.collectionTitle.textContent = title;
     ui.collectionTitle.title = title;
+    ui.collectionKind.textContent = collection.torrent ? "Торрент" : "Папка с видео";
+    ui.compactSource.hidden = !collection.torrent;
+    ui.pickerIcon.setAttribute("href", collection.torrent ? "#icon-torrent" : "#icon-folder");
+    ui.pickerName.textContent = title;
+    ui.folderPicker.setAttribute("aria-label", `Выбрать коллекцию: ${title}`);
     const episodes = state.episodes;
     const watched = episodes.filter((episode) => episode.progress?.watched).length;
-    ui.collectionSummary.textContent = (collection.torrent ? "Торрент · " : "") + `${formatCount.format(episodes.length)} видео`
+    ui.collectionSummary.textContent = `${formatCount.format(episodes.length)} видео`
       + (watched ? ` · просмотрено: ${formatCount.format(watched)}` : "");
 
     renderContinuation();
@@ -550,6 +603,7 @@
     byId("folder-menu").querySelector("[data-action='clear-cache']").hidden = !collection?.torrent;
     const selectionChanged = oldPath !== collection?.path;
     if (selectionChanged) {
+      collectionMenu.close(true);
       folderMenu.close(true);
       episodeMenu.close(true);
       ui.search.value = "";
@@ -560,12 +614,22 @@
     }
     if (selectionChanged || !state.episodes.length) picker.clear();
 
+    // The stock window may recreate its WebView after a snapshot was already sent.
+    // Apply the returned view once per document, without overwriting subsequent typing.
+    const search = state.restoreSearch;
+    const restoring = collection && Number.isSafeInteger(search?.token) && search.token !== restoredSearchToken
+      && typeof search.query === "string";
+    if (restoring) {
+      ui.search.value = search.query;
+      restoredSearchToken = search.token;
+    }
     renderFolders(previous);
-    renderWorkspace(selectionChanged ? null : previous);
+    renderWorkspace(selectionChanged || restoring ? null : previous);
+    if (restoring && !ui.episodes.hidden) ui.search.focus({ preventScroll: true });
 
     if (selectionChanged) {
       ui.workspace.scrollTop = 0;
-      folderButtons.get(state.selected)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      folderButtons.get(state.selected)?.button.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
     if (removeTarget && !folderButtons.has(removeTarget.path)) {
       closeRemove();
@@ -573,7 +637,7 @@
       focusContent();
     } else if (active && active !== document.body && (!active.isConnected || active.closest("[hidden]"))) {
       if (active.classList.contains("folder-button")) {
-        (folderButtons.get(active.dataset.path) || folderButtons.get(state.selected) || ui.addFolder).focus();
+        (folderButtons.get(active.dataset.path)?.button || folderButtons.get(state.selected)?.button || ui.addFolder).focus();
       } else if (!selectionChanged && episodeRows.has(activeEpisode)) {
         const selector = picker.active ? ".episode-check"
           : active.classList.contains("episode-actions") ? ".episode-actions" : ".episode-button";
@@ -595,7 +659,7 @@
   function play(index) {
     if (picker.active) return;
     const episode = state?.episodes[index];
-    if (collection && episode) send("episode-action", { collection: collection.path, id: episode.id, action: "play" });
+    if (collection && episode) send("episode-action", { collection: collection.path, id: episode.id, action: "play", query: ui.search.value });
   }
 
   function focusEpisode(row) {
@@ -631,7 +695,7 @@
     removeTarget = { ...collection, op, id };
     byId("remove-title").textContent = collection.torrent ? "Убрать торрент с Полки?" : "Убрать папку с Полки?";
     byId("remove-description").textContent = collection.torrent ? "Загрузки этой раздачи и её очередь будут удалены. Исходный .torrent и таймкоды останутся."
-      : "Папка исчезнет с Полки. Видео и другие файлы на диске останутся.";
+      : "Папка исчезнет с Полки. Видео, другие файлы на диске и прогресс просмотра останутся.";
     ui.confirmRemove.textContent = collection.torrent ? "Убрать торрент" : "Убрать папку";
     ui.removeName.textContent = folderName(removeTarget);
     if (op!=="remove") {
@@ -644,9 +708,9 @@
       ui.confirmRemove.textContent="Остановить просмотр и удалить";
       byId("remove-description").textContent+=" Сейчас идёт просмотр. При подтверждении он остановится.";
     }
-    ui.removePath.textContent = collection.torrent ? "" : removeTarget.path;
+    ui.removePath.textContent = collection.torrent ? "" : removeTarget.path.split("/").filter(Boolean).join(" / ");
     ui.removePath.hidden = Boolean(collection.torrent);
-    ui.removePath.title = ui.removePath.textContent;
+    ui.removePath.title = removeTarget.path;
     ui.removeOverlay.hidden = false;
     ui.cancelRemove.focus();
     ui.app.setAttribute("inert", "");
@@ -665,7 +729,11 @@
 
   ui.addFolder.addEventListener("click", () => send("add"));
   ui.cancelStart.addEventListener("click", () => send("cancel-start"));
-  byId("add-torrent").addEventListener("click", () => send("add-torrent"));
+  byId("resume-downloads").addEventListener("click", () => send("resume-downloads"));
+  byId("find-shortcut").addEventListener("click", focusSearch);
+  for (const button of [byId("add-torrent"), byId("torrent-shortcut"), ui.welcomeTorrent]) {
+    button.addEventListener("click", () => send("add-torrent"));
+  }
   ui.retryFolder.addEventListener("click", () => send("refresh"));
   ui.welcomeAction.addEventListener("click", () => {
     if (welcomeCommand) send(welcomeCommand);
@@ -675,7 +743,6 @@
     if (path && path !== state?.selected) send("select", { path });
   }
   ui.folderList.addEventListener("click", (event) => chooseFolder(event.target.closest(".folder-button")?.dataset.path));
-  ui.folderPicker.addEventListener("change", () => chooseFolder(ui.folderPicker.value));
   ui.episodeList.addEventListener("click", (event) => {
     const row = event.target.closest(".episode-row");
     if (!row || picker.active || event.ctrlKey || event.metaKey) return;
@@ -715,7 +782,7 @@
     if (picker.active) return;
     openEpisodeMenu(row, { fromTrigger: event.target.classList.contains("episode-actions") });
   });
-  ui.workspace.addEventListener("scroll", () => { episodeMenu.close(true); folderMenu.close(true); });
+  ui.workspace.addEventListener("scroll", () => { episodeMenu.close(true); folderMenu.close(true); collectionMenu.close(true); });
   ui.continuePlay.addEventListener("click", () => play(state.continuation));
   ui.undoBatch.addEventListener("click", () => {
     if (noticeUndo) requestBatch("undo", { undoToken: noticeUndo.token });
@@ -758,11 +825,17 @@
   function focusSearch() {
     if (removeTarget || ui.episodes.hidden) return;
     folderMenu.close();
+    collectionMenu.close();
     episodeMenu.close();
     ui.search.focus();
     ui.search.select();
   }
   document.addEventListener("keydown", (event) => {
+    if (!removeTarget && bridge && !bridge.nativeChrome && event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.code === "KeyO") {
+      event.preventDefault();
+      send("add-torrent");
+      return;
+    }
     if (!removeTarget && !ui.episodes.hidden && !event.isComposing && !event.altKey && !event.shiftKey
         && event.metaKey && !event.ctrlKey && event.code === "KeyF") {
       event.preventDefault();

@@ -76,7 +76,7 @@ function makeEpisodeChoice(row, title, index) {
   return label;
 }
 
-function createSelectionControls({ list, rows, episodes, redraw, apply, busy }) {
+function createSelectionControls({ list, rows, focusRow, episodes, redraw, apply, busy }) {
   const byId = (id) => document.getElementById(id);
   const root = byId("app");
   const toggle = byId("choose-episodes");
@@ -92,7 +92,7 @@ function createSelectionControls({ list, rows, episodes, redraw, apply, busy }) 
   const download = byId("download-selection");
   const downloadLabel = byId("download-selection-label");
   const model = createEpisodeSelection();
-  const moreMenu = createPopupMenu(byId("selection-menu"), (action) => apply(action, model.ids), true);
+  const moreMenu = createPopupMenu(byId("selection-menu"), (action) => apply(action, model.ids), { preferAbove: true });
   const items = new Map();
   const groups = new Map();
   const number = new Intl.NumberFormat("ru-RU");
@@ -135,9 +135,8 @@ function createSelectionControls({ list, rows, episodes, redraw, apply, busy }) 
       lastId = id;
       sync();
     }
-    const target = items.get(id)?.check ?? (all.disabled ? toggle : all);
-    target.focus({ preventScroll: true });
-    if (id !== null) target.scrollIntoView({ block: "nearest" });
+    if (items.has(id)) focusRow(items.get(id).row);
+    else (all.disabled ? toggle : all).focus({ preventScroll: true });
   }
 
   function setScope(check, selected, total) {
@@ -198,7 +197,7 @@ function createSelectionControls({ list, rows, episodes, redraw, apply, busy }) 
     for (const check of list.querySelectorAll(".section-check")) groups.get(check.dataset.section)?.checks.push(check);
     model.setVisible([...items.keys()]);
     const label = filtered ? "Выбрать найденные" : limited ? "Выбрать показанные" : "Выбрать все";
-    allLabel.textContent = `${label} (${number.format(items.size)})`;
+    allLabel.textContent = label;
     sync();
   }
 
@@ -262,7 +261,7 @@ function createSelectionControls({ list, rows, episodes, redraw, apply, busy }) 
       if (event.shiftKey) model.extend(id, next);
       lastId = next;
       sync();
-      items.get(next).check.focus();
+      focusRow(items.get(next).row);
     }
   });
   document.addEventListener("keydown", (event) => {

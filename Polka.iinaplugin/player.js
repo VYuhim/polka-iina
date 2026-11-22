@@ -86,8 +86,8 @@ if (players.getLabel() === PLAYER_LABEL) {
     returnCollection = item.key;
     openingView.present({ session, path, title, text });
   });
-  players.onMessage("shelf-opening-status", ({ session, text, fraction }) => {
-    if (queue?.session === session && queue.stage) openingView.update(text, fraction);
+  players.onMessage("shelf-opening-status", ({ session, text, fragment, fraction }) => {
+    if (queue?.session === session && queue.stage) openingView.metrics({ text, fragment, fraction });
   });
   players.onMessage("shelf-disk-error", ({session,text}) => {
     if(queue?.session===session) core.osd(text);
@@ -101,8 +101,8 @@ if (players.getLabel() === PLAYER_LABEL) {
     }
     if (queue.stage) openingView.metrics({ percent:percent(data), paused:data.paused, need:data.need });
   });
-  function percent(d) { return d.complete ? 100 : Math.min(99, Math.floor(100*d.have/d.size)); }
-  function clock(s) { return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,"0")}`; }
+  function percent(d) { return d.complete ? 100 : d.size > 0 ? Math.min(99, Math.floor(100*d.have/d.size)) : null; }
+  function clock(s) { return `${String(Math.floor(s/60)).padStart(2,"0")}:${String(Math.floor(s%60)).padStart(2,"0")}`; }
   function bufferSample() {
     if (!queue || queue.stage || !current || current.path !== mpv.getString("path")) return;
     const video = queue.item.byPath.get(current.path);
@@ -119,7 +119,7 @@ if (players.getLabel() === PLAYER_LABEL) {
     const disk = d?.pos >= 0 && Number.isFinite(pos) && Math.abs(pos-d.pos)<1048576 ? d.ahead : 0;
     const estimated = d?.size && disk>0 ? Math.min(left,secs+disk/d.size*current.duration) : secs;
     const available = d?.complete ? left : estimated;
-    openingView.buffer({session:queue.session,title:d?.paused ? "Загрузка приостановлена" : stalled ? "Буферизация" : "На паузе",
+    openingView.buffer({session:queue.session,title:video.title,
       text:d?.complete ? "Доступно до конца" : `Можно смотреть ещё ${estimated>secs+1?"≈ ":""}${clock(available)}`,
       fraction:left>0 ? available/left : 1, percent:d ? percent(d) : null, paused:d?.paused, need:d?.need});
   }

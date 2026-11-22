@@ -7,20 +7,24 @@ function createShelfWindow(onMessage, onReady, sourcePath) {
   const binary = `${sourcePath.slice(0, sourcePath.lastIndexOf("/"))}/ShelfWindow.app/Contents/MacOS/ShelfWindow`;
   let session = null;
   let fallbackMounted = false;
+  let fallbackReady = false;
 
   function useFallback(reason) {
     iina.console.warn(`Не удалось открыть системное окно Полки: ${reason}`);
     if (!fallbackMounted) {
       fallback.loadFile("ui/index.html");
       fallback.setProperty({ title: "Медиатека", resizable: true });
-      fallback.setFrame(840, 560, null, null);
-      for (const name of ["ready", "refresh", "add", "add-torrent", "cancel-start", "clear-cache", "select", "remove", "episode-action", "batch-action"]) {
-        fallback.onMessage(name, (data) => onMessage(name, data));
+      fallback.setFrame(840, 568, null, null);
+      for (const name of ["ready", "refresh", "add", "add-torrent", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action"]) {
+        fallback.onMessage(name, (data) => {
+          if (name === "ready") fallbackReady = true;
+          onMessage(name, data);
+        });
       }
       fallbackMounted = true;
     }
     fallback.open();
-    onReady();
+    if (fallbackReady) onReady();
   }
 
   function write(s, message) {
@@ -49,23 +53,41 @@ function createShelfWindow(onMessage, onReady, sourcePath) {
         const path = `${s.dir}/${line}`;
         const value = JSON.parse(file.read(path));
         file.delete(path);
-        if (value.name === "ready") s.ready = true;
+        if (value.name === "ready") {
+          s.ready = true;
+          clearTimeout(s.handshake);
+        }
         onMessage(value.name, value.data);
       }
     }
   }
 
   function finished(s, error) {
+    clearTimeout(s.handshake);
     if (s !== session) return;
     session = null;
     if (s.again) open();
     else if (error && !s.closing) useFallback(error);
   }
 
+  function startTimedOut(s) {
+    if (s !== session || s.ready) return;
+    // IINA can queue exec's exit callback behind the long-lived download engine.
+    // Retire this launch. A late "up" still gets its own "close" via opened().
+    const needsWindow = !s.closing || s.again;
+    s.closing = true;
+    session = null;
+    if (s.up) {
+      try { write(s, { kind: "close" }); }
+      catch { /* The helper may have already removed its mailbox on exit. */ }
+    }
+    if (needsWindow) useFallback("системное окно не сообщило о готовности");
+  }
+
   function open() {
     if (fallbackMounted) {
       fallback.open();
-      onReady();
+      if (fallbackReady) onReady();
     } else if (session) {
       if (session.closing) session.again = true;
       else if (session.up) {
@@ -75,6 +97,7 @@ function createShelfWindow(onMessage, onReady, sourcePath) {
     } else {
       const dir = `@tmp/window-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const s = session = { dir, next: 1, buffer: "", up: false, ready: false, closing: false, again: false };
+      s.handshake = setTimeout(() => startTimedOut(s), 8000);
       utils.exec(binary, [utils.resolvePath(dir)], null, (chunk) => onMain(() => opened(s, chunk)))
         .then(({ status, stderr }) => onMain(() => finished(s, status ? stderr || `статус ${status}` : null)))
         .catch((error) => finished(s, String(error)));
@@ -83,7 +106,7 @@ function createShelfWindow(onMessage, onReady, sourcePath) {
 
   return {
     open,
-    isReady() { return fallbackMounted ? fallback.isOpen() : Boolean(session?.ready && !session.closing); },
+    isReady() { return fallbackMounted ? fallbackReady && fallback.isOpen() : Boolean(session?.ready && !session.closing); },
     isOpen() { return fallbackMounted ? fallback.isOpen() : session !== null && !session.closing; },
     close() {
       if (fallbackMounted) fallback.close();
@@ -93,8 +116,9 @@ function createShelfWindow(onMessage, onReady, sourcePath) {
       }
     },
     postMessage(name, data, chrome) {
-      if (fallbackMounted) fallback.postMessage(name, data);
-      else if (session?.ready && !session.closing) write(session, { kind: "message", name, data, ...chrome });
+      if (fallbackMounted) {
+        if (fallbackReady && fallback.isOpen()) fallback.postMessage(name, data);
+      } else if (session?.ready && !session.closing) write(session, { kind: "message", name, data, ...chrome });
     },
   };
 }

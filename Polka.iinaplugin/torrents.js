@@ -55,16 +55,21 @@ function playlistText(item, except) {
     `#EXTINF:-1,${clean(item.name)} · ${clean(title)}\n${path}\n`).join("");
 }
 
-function startupText(s) {
-  const amount = (bytes) => `${(bytes / 1048576).toLocaleString("ru", { maximumFractionDigits: 1 })} МиБ`;
+function startupDetails(s) {
+  const number = (value) => value.toLocaleString("ru", { maximumFractionDigits: 1 });
   const time = `${s.elapsed} с`;
-  const rate = s.rate > 0 ? ` · ${amount(s.rate)}/с` : "";
-  if (s.phase === "open") return `IINA читает видео · пиров: ${s.peers}${rate} · ${time}`;
-  if (s.phase === "verify") return `Проверяю первый фрагмент · ${time}`;
-  if (s.phase === "discovery") return `Ищу пиры · пока нет адресов · ${time}`;
-  if (s.phase === "connect") return `Устанавливаю соединение · адресов: ${s.known} · ${time}`;
-  return `Начало видео: ${amount(s.received)} из ${amount(s.goal)} · подключено пиров: ${s.peers}`
-    + rate + ` · ${time}`;
+  const rate = s.rate >= 1048576 ? `${number(s.rate / 1048576)} МиБ/с`
+    : s.rate >= 1024 ? `${number(s.rate / 1024)} КиБ/с` : `${s.rate} Б/с`;
+  const peers = `Подключено пиров: ${s.peers}${s.rate > 0 ? ` · ${rate}` : ""}`;
+  const text = s.phase === "open" ? `IINA читает видео · ${time}`
+    : s.phase === "verify" ? `Проверяю первый фрагмент · ${time}`
+    : s.phase === "discovery" ? `Ищу пиры · пока нет адресов · ${time}`
+    : s.phase === "connect" ? `Устанавливаю соединение · адресов: ${s.known} · ${time}` : peers;
+  if (!(s.goal > 0 && Number.isFinite(s.received))) return { text, fraction: null, fragment: "" };
+  const received = Math.max(0, Math.min(s.received, s.goal));
+  const unit = s.goal >= 1048576 ? 1048576 : 1024;
+  return { text, fraction: received / s.goal,
+    fragment: `${number(received / unit)} из ${number(s.goal / unit)} ${unit === 1024 ? "КиБ" : "МиБ"}` };
 }
 
 function makeTorrentEngine(modulePath, utils, file) {
@@ -111,4 +116,4 @@ function makeTorrentEngine(modulePath, utils, file) {
   };
 }
 
-module.exports = { keyFor, makeTorrentEngine, playlistText, readCatalog, readTorrents, removeMetadata, startupText, validBase };
+module.exports = { keyFor, makeTorrentEngine, playlistText, readCatalog, readTorrents, removeMetadata, startupDetails, validBase };
