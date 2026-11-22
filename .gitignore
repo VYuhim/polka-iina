@@ -2,3 +2,4 @@
 *.iinaplgz
 /Polka.iinaplugin/ShelfWindow.app/
 /native/torrent/torrentstream
+/node_modules/

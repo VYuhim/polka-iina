@@ -1,0 +1,13 @@
+{
+  "name": "polka-tests",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "npm run test:unit && npm run test:go && npm run test:ui",
+    "test:unit": "node --test tests/unit/*.test.cjs",
+    "test:go": "cd native/torrent && go test -mod=readonly -buildvcs=false -count=1 ./...",
+    "test:ui": "sh tests/ui/run.sh",
+    "test:iina": "python3 tests/iina/tart.py"
+  },
+  "devDependencies": { "@playwright/test": "1.65.1" }
+}
