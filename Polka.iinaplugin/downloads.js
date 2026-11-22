@@ -1,6 +1,6 @@
 // The helper owns the queue, disk files and playback priorities. All commands
 // share one ordered mailbox; replies and snapshots are atomically replaced.
-function createDownloads(binary, metadata, formats, utils, file) {
+function createDownloads(binary, metadata, formats, utils, file, onMain) {
   const root = "@data/downloads";
   const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let service, receive, failed, session;
@@ -20,11 +20,11 @@ function createDownloads(binary, metadata, formats, utils, file) {
       failed?.(message);
     }
     utils.exec(binary, ["manage", metadata, formats, utils.resolvePath(root), utils.resolvePath(box)])
-      .then(({ stdout }) => {
+      .then(({ stdout }) => onMain(() => {
         let reason;
         try { reason = JSON.parse(stdout.trim()).error; } catch {}
         ended(reason || "Движок загрузок завершил работу.");
-      }).catch(() => ended("Не удалось запустить движок загрузок."));
+      })).catch(() => onMain(() => ended("Не удалось запустить движок загрузок.")));
     s.timer = setInterval(() => {
       if (!file.exists(`${box}/state`)) return;
       for (const [n, req] of s.pending) {

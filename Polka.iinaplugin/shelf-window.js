@@ -1,8 +1,7 @@
-const { onMain } = require("./main-queue.js");
 // IINA 1.5.1 standalone windows lack NSWindow.StyleMask.miniaturizable.
 // The bundled AppKit host owns only the window. All library and player state
 // still belongs to this plugin. Keep the stock window usable if the helper fails.
-function createShelfWindow(onMessage, onReady, sourcePath) {
+function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
   const { file, utils, standaloneWindow: fallback } = iina;
   const binary = `${sourcePath.slice(0, sourcePath.lastIndexOf("/"))}/ShelfWindow.app/Contents/MacOS/ShelfWindow`;
   let session = null;
@@ -100,7 +99,7 @@ function createShelfWindow(onMessage, onReady, sourcePath) {
       s.handshake = setTimeout(() => startTimedOut(s), 8000);
       utils.exec(binary, [utils.resolvePath(dir)], null, (chunk) => onMain(() => opened(s, chunk)))
         .then(({ status, stderr }) => onMain(() => finished(s, status ? stderr || `статус ${status}` : null)))
-        .catch((error) => finished(s, String(error)));
+        .catch((error) => onMain(() => finished(s, String(error))));
     }
   }
 

@@ -1,5 +1,4 @@
 const { VIDEO_FORMATS, readPreference, videoOrder } = require("./library.js");
-const { onMain } = require("./main-queue.js");
 const { createDownloads } = require("./downloads.js");
 
 const dir = "@data/torrents";
@@ -72,7 +71,7 @@ function startupDetails(s) {
     fragment: `${number(received / unit)} из ${number(s.goal / unit)} ${unit === 1024 ? "КиБ" : "МиБ"}` };
 }
 
-function makeTorrentEngine(modulePath, utils, file) {
+function makeTorrentEngine(modulePath, utils, file, onMain) {
   const binary = `${modulePath.slice(0, modulePath.lastIndexOf("/"))}/ShelfWindow.app/Contents/MacOS/TorrentStream`;
   const metadata = utils.resolvePath(dir);
   // IINA can queue process exit behind another long-running helper. Dispatch
@@ -104,7 +103,7 @@ function makeTorrentEngine(modulePath, utils, file) {
       }, (reason) => { clearTimeout(timeout); reject(new Error(reason)); });
     });
   }
-  const downloads = createDownloads(binary, metadata, VIDEO_FORMATS, utils, file);
+  const downloads = createDownloads(binary, metadata, VIDEO_FORMATS, utils, file, onMain);
   return {
     downloads,
     async importFile(source) {

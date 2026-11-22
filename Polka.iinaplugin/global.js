@@ -4,12 +4,14 @@ const {
   scanFolder, writePreference,
 } = require("./library.js");
 const { createProgressStore } = require("./progress.js");
+const { createMainQueue } = require("./main-queue.js");
 const { makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
 // The host's module loader resolves the installed (or development-linked)
 // bundle; relative paths in utils.exec are not relative to the plugin.
 const { path: windowModulePath, module: { createShelfWindow } } = __require__("./shelf-window.js");
-const shelf = createShelfWindow(handleWindowMessage, refresh, windowModulePath);
-const engine = makeTorrentEngine(windowModulePath, utils, file);
+const onMain = createMainQueue();
+const shelf = createShelfWindow(handleWindowMessage, refresh, windowModulePath, onMain);
+const engine = makeTorrentEngine(windowModulePath, utils, file, onMain);
 
 let folders = readFolders(preferences);
 const torrents = readTorrents(preferences, file);
@@ -365,12 +367,14 @@ players.onMessage("shelf-context", ({ entries, theme } = {}) => {
   if (shelf.isOpen()) sendState();
 });
 
-players.onMessage("shelf-progress", ({ path, position, duration, watched, openedAt } = {}) => {
+// IINA also closes player windows synchronously while destroying this global
+// instance. Only a live instance should persist progress or reopen the shelf.
+players.onMessage("shelf-progress", ({ path, position, duration, watched, openedAt } = {}) => onMain(() => {
   if (typeof path !== "string" || (!isInLibrary(path, folders) && !torrents.get(path.slice(0, path.lastIndexOf("/")))?.byPath.has(path)) ||
       !Number.isFinite(position) || position < 0 ||
       !Number.isFinite(duration) || duration <= 0 || !Number.isFinite(openedAt)) return;
   progress.recordPlayback({ path, position, duration, watched, openedAt });
-});
+}));
 
 players.onMessage("shelf-stream-displayed", ({ session } = {}) => {
   if (!session || starting?.id !== session) return;
@@ -379,7 +383,7 @@ players.onMessage("shelf-stream-displayed", ({ session } = {}) => {
   showStartup();
 });
 
-players.onMessage("shelf-playback-closed", ({ collection, session } = {}) => {
+players.onMessage("shelf-playback-closed", ({ collection, session } = {}) => onMain(() => {
   if (session && session !== playing?.id) return;
   if (session && session === starting?.id) {
     starting = null;
@@ -387,7 +391,7 @@ players.onMessage("shelf-playback-closed", ({ collection, session } = {}) => {
   }
   if (session && session === playing?.id) { playing.close(); playing = null; }
   returnToShelf(collection);
-});
+}));
 
 players.onMessage("shelf-stream-error", ({ session } = {}) => {
   if (playing?.id === session) streamFailed(playing, "IINA не смогла прочитать видео из раздачи.");
