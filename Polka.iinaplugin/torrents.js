@@ -3,7 +3,10 @@ const { createDownloads } = require("./downloads.js");
 
 const dir = "@data/torrents";
 const validHash = (value) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
-const validBase = (value) => typeof value === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/[0-9a-f]{32}\/$/.test(value);
+function validBase(value) {
+  const match = typeof value === "string" && /^http:\/\/127\.0\.0\.1:(\d{1,5})\/[0-9a-f]{32}\/$/.exec(value);
+  return Boolean(match && match[0] === value && Number(match[1]) > 0 && Number(match[1]) <= 65535);
+}
 const keyFor = (hash) => `polka-torrent://${hash}`;
 const invalid = () => new Error("Не удалось прочитать список видео. Добавьте торрент-файл заново.");
 
@@ -103,6 +106,36 @@ function makeTorrentEngine(modulePath, utils, file, onMain) {
       }, (reason) => { clearTimeout(timeout); reject(new Error(reason)); });
     });
   }
+  // The download manager has only one playback view. A metadata probe instead
+  // owns a separate serve process, stopped by revoking its unique lease.
+  async function withAudioStream(item, index, read) {
+    const lease = `@tmp/audio-read-${Date.now()}-${Math.random().toString(36).slice(2)}.lease`;
+    let deadline;
+    try {
+      file.write(lease, "");
+      const base = await new Promise((resolve, reject) => {
+        const fail = (reason) => reject(new Error(reason));
+        deadline = setTimeout(() => fail("Не удалось вовремя открыть поток озвучек."), 8000);
+        run(["serve", metadata, VIDEO_FORMATS, item.hash, String(index), utils.resolvePath(lease), "--audio"], (data) => {
+          if (data?.error) fail(data.error);
+          else if (data?.kind === "listening") {
+            if (validBase(data.base)) resolve(data.base);
+            else fail("Некорректный адрес потока озвучек.");
+          }
+        }, fail);
+      });
+      clearTimeout(deadline);
+      return await read(`${base}${index}`);
+    } finally {
+      clearTimeout(deadline);
+      try {
+        if (file.exists(lease)) file.delete(lease);
+      } catch {
+        // It may have disappeared between the check and deletion: the helper
+        // also removes this lease on exit, including on its own deadline.
+      }
+    }
+  }
   const downloads = createDownloads(binary, metadata, VIDEO_FORMATS, utils, file, onMain);
   return {
     downloads,
@@ -112,6 +145,7 @@ function makeTorrentEngine(modulePath, utils, file, onMain) {
     },
     clearCache() { return result(["clear-cache", utils.resolvePath("@tmp/")], 10000); },
     start: downloads.start,
+    withAudioStream,
   };
 }
 

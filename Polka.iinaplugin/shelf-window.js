@@ -14,7 +14,7 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
       fallback.loadFile("ui/index.html");
       fallback.setProperty({ title: "Медиатека", resizable: true });
       fallback.setFrame(840, 568, null, null);
-      for (const name of ["ready", "refresh", "add", "add-torrent", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio"]) {
+      for (const name of ["ready", "refresh", "add", "add-torrent", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
         fallback.onMessage(name, (data) => {
           if (name === "ready") fallbackReady = true;
           onMessage(name, data);

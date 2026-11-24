@@ -95,6 +95,9 @@
     onSelect: index => {
       if (collection) send("select-audio", { collection: collection.path, index });
     },
+    onRetry: () => {
+      if (collection) send("audio-retry", { collection: collection.path });
+    },
   });
   let bridge;
   let state = null;

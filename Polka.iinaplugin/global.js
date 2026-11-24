@@ -187,9 +187,10 @@ function notify(text) {
   else pendingNotice = text;
 }
 
-async function openAudioMenu(key) {
+async function openAudioMenu(key, { retry = false } = {}) {
   if (key !== selected || !collectionOrder.has(key)) return;
-  if (audioChoices.has(key) || audioReads.get(key)?.status === "loading") { sendState(); return; }
+  const previous = audioReads.get(key);
+  if (audioChoices.has(key) || (retry ? previous?.status !== "error" : previous)) return;
   const pending = { status: "loading" };
   audioReads.set(key, pending);
   sendState();
@@ -197,8 +198,9 @@ async function openAudioMenu(key) {
   try {
     const item = torrents.get(key);
     const path = item ? await engine.downloads.firstCompletedPath(item) : listing.videos[0]?.path;
-    if (!path) throw new Error("Нет доступной серии на диске.");
-    tracks = await readAudioTracks(path);
+    const first = item?.videos[0];
+    if (!path && !first) throw new Error("Нет доступной серии.");
+    tracks = path ? await readAudioTracks(path) : await engine.withAudioStream(item, first.index, readAudioTracks);
   } catch (error) {
     iina.console.warn(`Не удалось прочитать озвучки: ${error}`);
   }
@@ -523,6 +525,7 @@ function handleWindowMessage(name, data = {}) {
     case "episode-action": episodeAction(data); break;
     case "open-audio-menu": openAudioMenu(data.collection); break;
     case "select-audio": selectAudio(data?.collection, data?.index); break;
+    case "audio-retry": openAudioMenu(data.collection, { retry: true }); break;
     case "batch-action": batchAction(data); break;
   }
 }

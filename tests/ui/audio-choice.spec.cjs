@@ -17,7 +17,7 @@ for (const native of [false, true]) {
     const folder = "/Медиатека/Северный маршрут";
     const episode = `${folder}/1.mkv`;
     await page.setViewportSize({ width: 840, height: native ? 515 : 568 });
-    const host = await openPluginWindow(page, { native, saved: { folders: [folder] }, media: { [episode]: tracks } });
+    const host = await openPluginWindow(page, { nativeChrome: native, saved: { folders: [folder] }, media: { [episode]: tracks } });
     const menu = audioMenu(page);
     const checked = menu.getByRole("menuitemradio", { checked: true });
 

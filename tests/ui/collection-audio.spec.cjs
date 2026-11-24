@@ -42,6 +42,29 @@ test("встроенная озвучка без названия подписа
   await expect(page.getByRole("menuitemradio", { name: "Озвучка №2 · Русский" })).toBeVisible();
 });
 
+test("ошибка озвучки в торренте даёт кнопку «Повторить» в том же открытом меню", async ({ page }) => {
+  const selected = "/Полка/Северный маршрут";
+  const state = {
+    selected, collections: [{ path: selected, name: "Северный маршрут" }],
+    episodes: [{ id: "1.mkv", title: "Маяк", section: "" }], continuation: 0,
+  };
+  await openShelf(page, state);
+  const menu = page.getByRole("menu", { name: /озвучка коллекции/i });
+  await page.getByRole("button", { name: "Озвучка: по умолчанию" }).click();
+  await expect(menu).toBeVisible();
+  await page.evaluate(next => window.deliverState(next), { ...state, audio: { status: "error" } });
+  const retry = menu.getByRole("menuitem", { name: "Повторить" });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(menu).toBeVisible();
+  await page.evaluate(next => window.deliverState(next), { ...state, audio: { status: "loading" } });
+  await expect(menu.getByText("Ищем озвучки…")).toBeVisible();
+  expect(await page.evaluate(() => window.commands)).toEqual([
+    { name: "open-audio-menu", data: { collection: selected } },
+    { name: "audio-retry", data: { collection: selected } },
+  ]);
+});
+
 test("длинный список, пришедший после открытия меню, прокручивается под кнопкой до последней озвучки", async ({ page }) => {
   const state = { selected: "/Видео/Маяк", collections: [{ path: "/Видео/Маяк", name: "Маяк" }],
     episodes: [{ id: "1.mkv", title: "Маяк", section: "" }], continuation: 0 };

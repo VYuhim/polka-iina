@@ -15,6 +15,8 @@ import (
 
 func emit(v any) error { return json.NewEncoder(os.Stdout).Encode(v) }
 
+var audioLease = regexp.MustCompile(`^audio-read-[a-z0-9-]+\.lease$`)
+
 // IINA has no subprocess handle or stdin pipe. Removing this session's lease
 // cancels pending reads as well as the server; parent exit also ends playback.
 func watchLease(ctx context.Context, cancel context.CancelFunc, path string, parent int, displayed chan<- struct{}) {
@@ -52,9 +54,17 @@ func run(args []string) error {
 	if len(args) == 4 && args[0] == "import" {
 		return importTorrent(args[3], args[1], args[2])
 	}
-	if len(args) == 6 && args[0] == "serve" {
+	if (len(args) == 6 || len(args) == 7 && args[6] == "--audio") && args[0] == "serve" {
 		hash, index, lease := args[3], args[4], args[5]
-		if !regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`).MatchString(hash) {
+		audio := len(args) == 7
+		tmp := filepath.Dir(lease)
+		if audio {
+			if !audioLease.MatchString(filepath.Base(lease)) {
+				return errors.New("Некорректный файл сеанса озвучек.")
+			}
+			defer os.Remove(lease)
+		}
+		if !hashRE.MatchString(hash) {
 			return badMetadata
 		}
 		n, err := strconv.Atoi(index)
@@ -70,9 +80,24 @@ func run(args []string) error {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		displayed := make(chan struct{})
+		var displayed chan struct{}
+		if audio {
+			// End the probe even if the plugin unloads without removing the lease.
+			probe, stop := context.WithTimeout(ctx, 30*time.Second)
+			defer stop()
+			ctx, cancel = probe, stop
+			// A short probe neither takes the playback cache lock nor leaves any
+			// pieces behind. This process owns the directory even if IINA exits.
+			tmp, err = os.MkdirTemp(tmp, "audio-cache-")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(tmp)
+		} else {
+			displayed = make(chan struct{})
+		}
 		go watchLease(ctx, cancel, lease, os.Getppid(), displayed)
-		return serve(ctx, mi, info, c, n, filepath.Dir(lease), displayed)
+		return serve(ctx, mi, info, c, n, tmp, displayed, audio)
 	}
 	return errors.New("Неизвестная команда торрент-плеера.")
 }

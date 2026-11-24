@@ -1,9 +1,15 @@
-function createCollectionAudioMenu(button, menu, { onOpen, onSelect }) {
+function createCollectionAudioMenu(button, menu, { onOpen, onSelect, onRetry }) {
   const caption = button.querySelector("span");
   const defaultCaption = caption.textContent;
   const status = menu.querySelector(".audio-status");
   const items = menu.querySelector(".audio-items");
-  const popup = createPopupMenu(menu, action => onSelect(action === "default" ? null : Number(action)), { fitBelow: true, onOpen });
+  const retry = menu.querySelector("[data-action='audio-retry']");
+  const popup = createPopupMenu(menu, action => {
+    if (action === "audio-retry") {
+      menu.focus({ preventScroll: true });
+      onRetry();
+    } else onSelect(action === "default" ? null : Number(action));
+  }, { fitBelow: true, onOpen });
   const languages = new Intl.DisplayNames("ru", { type: "language" });
   popup.bindTrigger(button);
 
@@ -35,6 +41,8 @@ function createCollectionAudioMenu(button, menu, { onOpen, onSelect }) {
     status.hidden = ready;
     const message = audio?.status === "error" ? "Не удалось получить список" : "Ищем озвучки…";
     if (status.textContent !== message) status.textContent = message;
+    retry.hidden = audio?.status !== "error";
+    if (!retry.hidden && document.activeElement === menu) retry.focus({ preventScroll: true });
     const labels = ready ? ["По умолчанию", ...trackLabels(audio.tracks)] : [];
     const checkedRow = (audio?.selectedIndex ?? -1) + 1;
     const text = checkedRow && labels[checkedRow] ? `Озвучка: ${labels[checkedRow]}` : defaultCaption;

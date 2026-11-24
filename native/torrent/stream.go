@@ -50,10 +50,12 @@ func (w streamResponse) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func serve(ctx context.Context, mi *metainfo.MetaInfo, info *metainfo.Info, c catalog, first int, tmp string, displayed <-chan struct{}) error {
+func serve(ctx context.Context, mi *metainfo.MetaInfo, info *metainfo.Info, c catalog, first int, tmp string, displayed <-chan struct{}, audio bool) error {
 	allowed := make(map[int]bool, len(c.Videos))
 	for _, v := range c.Videos {
-		allowed[v.Index] = true
+		if !audio || v.Index == first {
+			allowed[v.Index] = true
+		}
 	}
 	if !allowed[first] {
 		return errors.New("Видео больше нет в раздаче.")
@@ -90,7 +92,10 @@ func serve(ctx context.Context, mi *metainfo.MetaInfo, info *metainfo.Info, c ca
 	}
 	files := t.Files()
 	head.wanted.Store(int64(files[first].BeginPieceIndex()) + 1)
-	releaseHints := primeContainer(t, files[first])
+	releaseHints := func() {}
+	if !audio {
+		releaseHints = primeContainer(t, files[first])
+	}
 	if info.Private == nil || !*info.Private {
 		hints := recentPeers{dir: cacheDir(tmp), hash: c.Hash}
 		hints.connect(t)
@@ -139,7 +144,11 @@ func serve(ctx context.Context, mi *metainfo.MetaInfo, info *metainfo.Info, c ca
 			reader := file.NewReader()
 			defer reader.Close()
 			reader.SetContext(r.Context())
-			reader.SetReadaheadFunc(readAhead(info.PieceLength))
+			if audio {
+				reader.SetReadahead(0)
+			} else {
+				reader.SetReadaheadFunc(readAhead(info.PieceLength))
+			}
 			contentType := mime.TypeByExtension(path.Ext(file.DisplayPath()))
 			if contentType == "" {
 				contentType = "application/octet-stream"
