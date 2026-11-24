@@ -5,13 +5,14 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
 
-async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalogs = {}, jobs = {} }) {
+async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalogs = {}, jobs = {}, audioGate }) {
   const root = path.resolve("Polka.iinaplugin");
   const receivers = new Map(), menuItems = new Map(), timers = [];
   const prefs = new Map(Object.entries({ libraryVersion: 2, ...saved }).map(([k, v]) => [k, JSON.stringify(v)]));
   const files = new Map(Object.entries(catalogs).map(([k, v]) => [k, JSON.stringify(v)]));
   const observed = { reads: [], engineCommands: [], players: [], prefs };
   const mounted = Promise.withResolvers();
+  const downloadsReady = Promise.withResolvers();
   const resolvePath = p => p.replace(/^@data\//, "/data/").replace(/^@tmp\//, "/tmp/");
   let mailbox;
   const iina = {
@@ -22,7 +23,11 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
     file: {
       list: dir => Object.keys(media).filter(p => path.dirname(p) === dir).map(p => ({ filename: path.basename(p), isDir: false })),
       exists: p => files.has(resolvePath(p)) || Object.hasOwn(media, resolvePath(p)),
-      read: p => files.get(resolvePath(p)),
+      read(p) {
+        const name = resolvePath(p);
+        if (name === `${mailbox}/state`) downloadsReady.resolve();
+        return files.get(name);
+      },
       delete: p => files.delete(resolvePath(p)),
       write(p, contents) {
         const name = resolvePath(p);
@@ -44,6 +49,7 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
             return new Promise(() => {});
           case "AudioTracks": {
             observed.reads.push(args[0]);
+            if (audioGate) await audioGate.hold(args[0]);
             const tracks = media[args[0]];
             const line = JSON.stringify(tracks ? { tracks } : { error: "Файл недоступен" }) + "\n";
             stdout?.(line);
@@ -56,8 +62,9 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
     standaloneWindow: {
       loadFile() {}, setProperty() {}, setFrame() {}, open: () => mounted.resolve(), isOpen: () => true,
       onMessage: (name, fn) => receivers.set(name, fn),
-      postMessage(name, data) {
-        return page.evaluate(([n, d]) => window.deliver(n, d), [name, data]);
+      async postMessage(name, data) {
+        await page.evaluate(([n, d]) => window.deliver(n, d), [name, data]);
+        if (name === "state") observed.state = JSON.parse(decodeURIComponent(data.encoded));
       },
     },
   };
@@ -83,6 +90,9 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
     window.iina = { onMessage: (name, fn) => listeners.set(name, fn), postMessage: window.sendToPlugin };
   });
   load(path.join(root, "global.js"));
+  // Consume the one download snapshot before opening the UI, so it cannot
+  // mask a missing audio notification or race against WebView teardown.
+  await downloadsReady.promise;
   menuItems.get("Открыть полку")();
   await mounted.promise;
   await page.goto(pathToFileURL(path.join(root, "ui/index.html")).href);
