@@ -41,11 +41,15 @@ defaults write com.colliderli.iina iinaEnablePluginSystem -bool true
 defaults write com.colliderli.iina "PluginEnabled.$id" -bool true
 defaults write com.colliderli.iina actionAfterLaunch -int 2
 defaults write com.colliderli.iina pauseWhenOpen -bool true
+defaults write com.colliderli.iina enableAdvancedSettings -bool true
 defaults write com.colliderli.iina enableLogging -bool true
+# Hosted runners start with an empty profile, unlike a prepared Tart image.
+touch "${plugins%/plugins}/.firstLaunchAfter1.5.1"
+defaults write com.colliderli.iina SUEnableAutomaticChecks -bool false
 echo "Открываю IINA: вторая серия, сохранённая позиция 00:30, воспроизведение на паузе"
 open -a "$app"
 if ! python3 "$root/tests/iina/check_resume.py" "$result" "$stage/media/2.mkv"; then
-  ps -axo pid,comm | grep -E '/(IINA|ShelfWindow)$' >&2 || :
+  ps -axo pid,comm | grep -E '/(IINA|ShelfWindow|TorrentStream)$' >&2 || :
   python3 - <<'PY' >&2
 from pathlib import Path
 logs = (Path.home() / "Library/Logs/com.colliderli.iina").glob("*/iina.log")
