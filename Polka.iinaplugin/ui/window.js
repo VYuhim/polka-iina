@@ -88,8 +88,13 @@
     else if (action === "refresh") send("refresh");
   });
   folderMenu.bindTrigger(ui.folderActions);
-  const audioMenu = createCollectionAudioMenu(byId("collection-audio"), byId("audio-menu"), () => {
-    if (collection) send("open-audio-menu", { collection: collection.path });
+  const audioMenu = createCollectionAudioMenu(byId("collection-audio"), byId("audio-menu"), {
+    onOpen: () => {
+      if (collection) send("open-audio-menu", { collection: collection.path });
+    },
+    onSelect: index => {
+      if (collection) send("select-audio", { collection: collection.path, index });
+    },
   });
   let bridge;
   let state = null;

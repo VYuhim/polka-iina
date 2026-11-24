@@ -20,11 +20,37 @@
     }
     button.click();
   }
+  function visibleOptions(menu) {
+    return [...menu.querySelectorAll('[role="menuitemradio"]')].filter(b => b.getClientRects().length);
+  }
+  function waitForOptions(menu) {
+    return until(() => {
+      const options = visibleOptions(menu);
+      return options.length && options;
+    });
+  }
+  function menuSnapshot(options) {
+    return {
+      rows: options.map(b => b.textContent.trim()),
+      checked: options.filter(b => b.getAttribute("aria-checked") === "true").map(b => b.textContent.trim()),
+    };
+  }
+  async function pick(button, menu, name, expectedCaption) {
+    const option = visibleOptions(menu).find(b => b.textContent.trim() === name);
+    if (!option) throw new Error(`Нет пункта озвучки: ${name}`);
+    click(option);
+    const caption = await until(() => {
+      const text = button.textContent.trim();
+      return menu.hidden && text === expectedCaption && text;
+    });
+    click(button);
+    return { button: caption, ...menuSnapshot(await waitForOptions(menu)) };
+  }
   const seen = [];
   async function run() {
     const button = document.getElementById("collection-audio");
     const menu = document.getElementById("audio-menu");
-    for (const name of ["Северный маршрут", "Тихий океан", "Немое кино"]) {
+    for (const [name, choice] of [["Северный маршрут", "LostFilm"], ["Тихий океан", "Оригинал"], ["Немое кино", null]]) {
       if (seen.length) {
         click(button);
         const folder = [...document.querySelectorAll(".sidebar .folder-button")]
@@ -37,13 +63,16 @@
       report({ phase: "before", name });
       click(button);
       const searching = menu.innerText.includes("Ищем озвучки…");
-      const options = await until(() => {
-        const rows = [...menu.querySelectorAll('[role="menuitemradio"]')].filter(b => b.getClientRects().length);
-        return rows.length && rows;
-      });
-      seen.push({ name, searching, rows: options.map(b => b.textContent.trim()),
-        checked: options.filter(b => b.getAttribute("aria-checked") === "true").map(b => b.textContent.trim()),
-        button: button.textContent.trim(), before, after: resume() });
+      const options = await waitForOptions(menu);
+      const sample = { name, searching, ...menuSnapshot(options), button: button.textContent.trim(), before };
+      seen.push(sample);
+      if (choice) {
+        report({ phase: "choosing", name, seen });
+        sample.chosen = await pick(button, menu, choice, `Озвучка: ${choice}`);
+        report({ phase: "resetting", name, seen });
+        sample.reset = await pick(button, menu, "По умолчанию", "Озвучка: по умолчанию");
+      }
+      sample.after = resume();
     }
     report({ phase: "done", native: window.iina.nativeChrome === true, seen });
   }

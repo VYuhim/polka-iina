@@ -1,5 +1,5 @@
 // Decorate the public window transport in the guest copy. Only test reports
-// are consumed here; the actual open-audio-menu action goes to the plugin.
+// are consumed here; the actual menu actions go to the plugin.
 {
   const create = module.exports.createShelfWindow;
   module.exports.createShelfWindow = (receive, ...args) => create((name, data) => {

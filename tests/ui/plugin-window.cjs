@@ -1,22 +1,31 @@
-// A Linux host for the public IINA plugin APIs. Both the global entry and the
-// fallback WebView run the shipped JS. Only IINA and its subprocesses are peers.
+// Host for the public IINA plugin APIs. The global entry and WebView run the
+// shipped JS; IINA and its subprocesses are simulated at their boundaries.
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
 
-async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalogs = {}, jobs = {} }) {
+async function openPluginWindow(page, { media = {}, chooseFolder, saved = {}, catalogs = {}, jobs = {}, native = false }) {
   const root = path.resolve("Polka.iinaplugin");
   const receivers = new Map(), menuItems = new Map(), timers = [];
   const prefs = new Map(Object.entries({ libraryVersion: 2, ...saved }).map(([k, v]) => [k, JSON.stringify(v)]));
   const files = new Map(Object.entries(catalogs).map(([k, v]) => [k, JSON.stringify(v)]));
-  const observed = { reads: [], engineCommands: [], players: [], prefs };
+  let synced = new Map(prefs);
+  const observed = {
+    reads: [], engineCommands: [], players: [], prefs,
+    savedPreferences: () => Object.fromEntries(Array.from(synced, ([key, value]) => [key, JSON.parse(value)])),
+  };
   const mounted = Promise.withResolvers();
   const resolvePath = p => p.replace(/^@data\//, "/data/").replace(/^@tmp\//, "/tmp/");
   let mailbox;
+  let windowProcess;
+  const deliver = (name, data) => page.evaluate(([n, d]) => window.deliver(n, d), [name, data]).catch(error => {
+    // A queued native reply can reach the fake transport as Playwright tears down the page.
+    if (!page.isClosed() && error.message !== "page.evaluate: Test ended.") throw error;
+  });
   const iina = {
     console,
-    preferences: { get: k => prefs.get(k), set: (k, v) => prefs.set(k, v), sync() {} },
+    preferences: { get: k => prefs.get(k), set: (k, v) => prefs.set(k, v), sync() { synced = new Map(prefs); } },
     global: { onMessage() {}, createPlayerInstance(options) { observed.players.push(options); return 1; }, postMessage() {} },
     menu: { item: (name, action) => ({ name, action }), addItem: item => menuItems.set(item.name, item.action) },
     file: {
@@ -26,7 +35,10 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
       delete: p => files.delete(resolvePath(p)),
       write(p, contents) {
         const name = resolvePath(p);
-        if (name.startsWith(mailbox + "/in-")) {
+        if (windowProcess && name.startsWith(windowProcess.dir + "/in-")) {
+          const message = JSON.parse(contents);
+          if (message.kind === "message") return deliver(message.name, message.data);
+        } else if (name.startsWith(mailbox + "/in-")) {
           observed.engineCommands.push(JSON.parse(contents));
           files.set(name.replace("/in-", "/out-"), "{}");
         } else files.set(name, contents);
@@ -36,7 +48,12 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
       resolvePath, chooseFile: async () => chooseFolder,
       async exec(binary, args, cwd, stdout) {
         switch (path.basename(binary)) {
-          case "ShelfWindow": throw new Error("В этой копии доступно резервное окно");
+          case "ShelfWindow":
+            if (!native) throw new Error("В этой копии доступно резервное окно");
+            windowProcess = { dir: args[0], signal: stdout, next: 1 };
+            stdout("up\n");
+            mounted.resolve();
+            return new Promise(() => {});
           case "TorrentStream":
             if (args[0] !== "manage") throw new Error(`Неожиданная команда: ${args}`);
             mailbox = args[4];
@@ -54,11 +71,14 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
       },
     },
     standaloneWindow: {
-      loadFile() {}, setProperty() {}, setFrame() {}, open: () => mounted.resolve(), isOpen: () => true,
-      onMessage: (name, fn) => receivers.set(name, fn),
-      postMessage(name, data) {
-        return page.evaluate(([n, d]) => window.deliver(n, d), [name, data]);
+      loadFile() {}, setProperty() {}, setFrame() {},
+      open() {
+        if (native) mounted.reject(new Error("Ожидался нативный мост, а не резервное окно"));
+        else mounted.resolve();
       },
+      isOpen: () => true,
+      onMessage: (name, fn) => receivers.set(name, fn),
+      postMessage: deliver,
     },
   };
   const timer = make => (fn, ms) => { const id = make(fn, ms); timers.push(id); return id; };
@@ -76,12 +96,18 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
     return modules.get(filename).exports;
   }
 
-  await page.exposeFunction("sendToPlugin", (name, data) => receivers.get(name)?.(data));
-  await page.addInitScript(() => {
+  await page.exposeFunction("sendToPlugin", (name, data) => {
+    if (!native) return receivers.get(name)?.(data);
+    const { dir, signal } = windowProcess;
+    const entry = `out-${windowProcess.next++}`;
+    files.set(`${dir}/${entry}`, JSON.stringify({ name, data }));
+    signal(`${entry}\n`);
+  });
+  await page.addInitScript(nativeChrome => {
     const listeners = new Map();
     window.deliver = (name, data) => listeners.get(name)?.(data);
-    window.iina = { onMessage: (name, fn) => listeners.set(name, fn), postMessage: window.sendToPlugin };
-  });
+    window.iina = { nativeChrome, onMessage: (name, fn) => listeners.set(name, fn), postMessage: window.sendToPlugin };
+  }, native);
   load(path.join(root, "global.js"));
   menuItems.get("Открыть полку")();
   await mounted.promise;

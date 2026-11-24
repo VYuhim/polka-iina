@@ -14,7 +14,33 @@ const onMain = createMainQueue();
 const shelf = createShelfWindow(handleWindowMessage, refresh, windowModulePath, onMain);
 const engine = makeTorrentEngine(windowModulePath, utils, file, onMain);
 const readAudioTracks = createAudioReader(windowModulePath, utils, onMain);
-const collectionAudio = new Map();
+const AUDIO_CHOICES_PREF = "collectionAudio";
+const audioChoices = readAudioChoices();
+const audioReads = new Map();
+
+function readAudioChoices() {
+  const saved = readPreference(preferences, AUDIO_CHOICES_PREF, []);
+  const audio = new Map();
+  for (const entry of Array.isArray(saved) ? saved : []) {
+    if (!Array.isArray(entry) || typeof entry[0] !== "string") continue;
+    const [key, value] = entry;
+    const tracks = value?.tracks;
+    if (!Array.isArray(tracks) || !tracks.every(track => typeof track?.title === "string" && typeof track.lang === "string")) continue;
+    const index = value.selectedIndex;
+    audio.set(key, { tracks, selectedIndex: isTrackIndex(tracks, index) ? index : null });
+  }
+  return audio;
+}
+
+function isTrackIndex(tracks, index) {
+  return Number.isInteger(index) && index >= 0 && index < tracks.length;
+}
+
+function saveAudioChoice(key, choice) {
+  // selectedIndex identifies a row in the saved list, never a track number in IINA.
+  audioChoices.set(key, choice);
+  writePreference(preferences, AUDIO_CHOICES_PREF, [...audioChoices]);
+}
 
 let folders = readFolders(preferences);
 const torrents = readTorrents(preferences, file);
@@ -111,11 +137,12 @@ function sendState(batchResult) {
     id, title, section, progress: progress.get(path),
     download: torrents.has(selected) ? (engine.downloads.state.jobs[path] ?? {}) : null,
   }));
+  const choice = audioChoices.get(selected);
   const state = {
     collections: Array.from(collectionOrder, (path) => torrents.has(path)
       ? { path, name: torrents.get(path).name, torrent: true } : { path, name: folderName(path) }),
     selected,
-    audio: collectionAudio.get(selected),
+    audio: choice ? { status: "ready", ...choice } : audioReads.get(selected),
     startup: startupView(),
     playing: playing?.path,
     diskPaused: engine.downloads.state.paused,
@@ -162,24 +189,36 @@ function notify(text) {
 
 async function openAudioMenu(key) {
   if (key !== selected || !collectionOrder.has(key)) return;
-  const previous = collectionAudio.get(key);
-  if (previous && previous.status !== "error") { sendState(); return; }
+  if (audioChoices.has(key) || audioReads.get(key)?.status === "loading") { sendState(); return; }
   const pending = { status: "loading" };
-  collectionAudio.set(key, pending);
+  audioReads.set(key, pending);
   sendState();
-  let result;
+  let tracks;
   try {
     const item = torrents.get(key);
     const path = item ? await engine.downloads.firstCompletedPath(item) : listing.videos[0]?.path;
     if (!path) throw new Error("Нет доступной серии на диске.");
-    result = { status: "ready", tracks: await readAudioTracks(path) };
+    tracks = await readAudioTracks(path);
   } catch (error) {
     iina.console.warn(`Не удалось прочитать озвучки: ${error}`);
-    result = { status: "error" };
   }
-  if (collectionAudio.get(key) !== pending) return;
-  collectionAudio.set(key, result);
+  if (audioReads.get(key) !== pending) return;
+  if (tracks !== undefined) {
+    audioReads.delete(key);
+    saveAudioChoice(key, { tracks, selectedIndex: null });
+  } else {
+    audioReads.set(key, { status: "error" });
+  }
   if (selected === key && shelf.isReady()) sendState();
+}
+
+function selectAudio(collection, index) {
+  // An import may change selected before its snapshot reaches the open menu.
+  if (!collectionOrder.has(collection)) return;
+  const choice = audioChoices.get(collection);
+  if (!choice || index === choice.selectedIndex || (index !== null && !isTrackIndex(choice.tracks, index))) return;
+  saveAudioChoice(collection, { ...choice, selectedIndex: index });
+  if (collection === selected) sendState();
 }
 
 function saveTorrents() {
@@ -260,7 +299,7 @@ async function removeFolder(path) {
     writePreference(preferences, "folders", folders);
   }
   collectionOrder.delete(path);
-  collectionAudio.delete(path);
+  audioReads.delete(path);
   saveOrder();
   const keys = [...collectionOrder];
   if (selected === path) selectFolder(keys[Math.min(index, keys.length - 1)] ?? null);
@@ -483,6 +522,7 @@ function handleWindowMessage(name, data = {}) {
     case "remove": removeFolder(data.path).catch((e) => notify(`Не удалось удалить загрузки: ${e.message}`)); break;
     case "episode-action": episodeAction(data); break;
     case "open-audio-menu": openAudioMenu(data.collection); break;
+    case "select-audio": selectAudio(data?.collection, data?.index); break;
     case "batch-action": batchAction(data); break;
   }
 }

@@ -94,13 +94,16 @@ def check(stage, plugins, mode):
             if sample.get("phase") in ("done", "error"):
                 break
         time.sleep(.1)
-    assert sample.get("phase") == "done", f"Не получены три готовых меню. Последнее наблюдение: {sample}"
+    assert sample.get("phase") == "done", f"Сценарий меню озвучки не завершился. Последнее наблюдение: {sample}"
     assert sample["native"] == (mode == "audio-native"), f"Открылся другой вариант окна: {sample}"
     wanted = [["По умолчанию", "LostFilm", "Кубик в Кубе", "Оригинал"], ["По умолчанию", "Оригинал"], ["По умолчанию"]]
     assert [s["rows"] for s in sample["seen"]] == wanted, sample
-    for s in sample["seen"]:
+    for s, rows, choice in zip(sample["seen"], wanted, ["LostFilm", "Оригинал", None]):
         assert s["searching"] and s["checked"] == ["По умолчанию"] and s["before"] == s["after"], s
         assert s["button"] == "Озвучка: по умолчанию", s
+        if choice:
+            assert s["chosen"] == dict(button=f"Озвучка: {choice}", rows=rows, checked=[choice]), s
+            assert s["reset"] == dict(button="Озвучка: по умолчанию", rows=rows, checked=["По умолчанию"]), s
     assert not (data / "audio-read-before-click").exists(), "Читатель запустился до первого открытия меню"
     assert not (data / "unexpected-player").exists(), "Просмотр запустился при поиске озвучек"
     reads = (data / "audio-reads").read_text().splitlines()
@@ -108,7 +111,7 @@ def check(stage, plugins, mode):
     assert len(reads) == len(expected) and all(Path(a).samefile(b) for a, b in zip(reads, expected)), reads
     jobs = json.loads((data / "downloads/library.json").read_text())["jobs"]
     assert len(jobs) == 1 and all(j["state"] == "complete" and not j.get("order") for j in jobs.values()), jobs
-    print(f"{mode}: {len(reads)} локальных чтения, три меню, прогресс и очередь не изменились")
+    print(f"{mode}: три меню, выбор и сброс без новых чтений; прогресс и очередь не изменились")
 
 
 if __name__ == "__main__":

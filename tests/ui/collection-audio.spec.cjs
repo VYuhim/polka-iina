@@ -58,3 +58,24 @@ test("длинный список, пришедший после открыти�
   await expect(last).toBeInViewport({ ratio: 1 });
   await expect(button).toBeInViewport({ ratio: 1 });
 });
+
+test("нажатие пункта меню передаёт выбор открытой коллекции", async ({ page }) => {
+  const selected = "/Видео/Маяк";
+  const state = {
+    selected, collections: [{ path: selected, name: "Маяк" }],
+    episodes: [{ id: "1.mkv", title: "Маяк", section: "" }], continuation: 0,
+  };
+  const tracks = [{ title: "Оригинал", lang: "eng" }, { title: "LostFilm", lang: "rus" }];
+  await openShelf(page, { ...state, audio: { status: "ready", tracks } });
+  const trigger = page.getByRole("button", { name: "Озвучка: по умолчанию", exact: true });
+  const menu = page.getByRole("menu", { name: "Озвучка коллекции" });
+
+  await trigger.click();
+  await menu.getByRole("menuitemradio", { name: "LostFilm" }).click();
+
+  await expect(menu).toBeHidden();
+  expect(await page.evaluate(() => window.commands)).toEqual([
+    { name: "open-audio-menu", data: { collection: selected } },
+    { name: "select-audio", data: { collection: selected, index: 1 } },
+  ]);
+});
