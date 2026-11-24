@@ -9,6 +9,7 @@ if (iina.global.getLabel() === "video-shelf") {
     probe = setInterval(() => {
       const sample = {
         path: iina.mpv.getString("path"),
+        audio: iina.mpv.getString("current-tracks/audio/title"),
         position: iina.mpv.getNative("time-pos"),
         paused: iina.mpv.getFlag("pause"),
         seeking: iina.mpv.getFlag("seeking"),
