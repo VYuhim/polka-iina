@@ -7,7 +7,7 @@ const { pathToFileURL } = require("node:url");
 
 async function openPluginWindow(page, {
   media = {}, chooseFolder, saved = {}, catalogs = {}, jobs = {}, nativeChrome = false, readAudio,
-  serveAudio, playbackBase, runProcess, dataRoot, audioGate,
+  serveAudio, playbackBase, runProcess, dataRoot, audioGate, player,
 }) {
   const root = path.resolve("Polka.iinaplugin");
   const receivers = new Map(), menuItems = new Map(), timers = [];
@@ -36,9 +36,12 @@ async function openPluginWindow(page, {
     console,
     preferences: { get: k => prefs.get(k), set: (k, v) => prefs.set(k, v), sync() { synced = new Map(prefs); } },
     global: {
-      onMessage() {},
+      onMessage(name, fn) { player?.sent.on(name, fn); },
       createPlayerInstance(options) { observed.players.push(options); return 1; },
-      postMessage(id, name, data) { observed.playerMessages.push({ id, name, data }); },
+      postMessage(id, name, data) {
+        observed.playerMessages.push({ id, name, data });
+        if (id === 1) player?.messages.emit(name, data);
+      },
     },
     menu: { item: (name, action) => ({ name, action }), addItem: item => menuItems.set(item.name, item.action) },
     file: {

@@ -51,7 +51,7 @@ function libraryHistory() {
   });
 }
 
-function selectEmbeddedAudio(choice) {
+function selectEmbeddedAudio(episode, choice) {
   const tracks = (mpv.getNative("track-list") ?? []).filter(track => track.type === "audio" && !track.external)
     .map(({ id, title, lang, metadata }) => ({
       id,
@@ -59,17 +59,21 @@ function selectEmbeddedAudio(choice) {
       lang: lang?.trim() ?? "",
     }));
   const first = tracks[0];
-  if (!first) return null;
   const match = matchingTrack(tracks, choice);
+  episode.selection = choice;
+  episode.temporaryReplacement = Boolean(first && choice && !match);
+  // Record the programmatic choice before mpv notifies aid observers.
+  episode.appliedAid = (match ?? first)?.id ?? null;
+  if (!first) return null;
   // IINA saves watch-later on close. Keep the timecode, but don't export the
   // automatic track choice into the next external open of this file.
   const options = mpv.getNative("watch-later-options");
   if (Array.isArray(options) && options.includes("aid")) {
     mpv.set("file-local-options/watch-later-options", options.filter(option => option !== "aid").join(","));
   }
-  mpv.set("file-local-options/aid", String((match ?? first).id));
+  mpv.set("file-local-options/aid", String(episode.appliedAid));
   let notice = null;
-  if (choice && !match) {
+  if (episode.temporaryReplacement) {
     const requested = choice.label ?? choice.title;
     const replacement = first.title || "Озвучка №1";
     notice = `${requested} недоступна в этой серии. Включена озвучка «${replacement}».`;
@@ -96,12 +100,21 @@ if (players.getLabel() === null) {
 }
 
 if (players.getLabel() === PLAYER_LABEL) {
-  let preloadedAudio = null;
+  let episodeAudio = null;
   openingView = createOpeningView(iina, viewPath, (session) => players.postMessage("shelf-user-cancel", { session }),
     (session) => players.postMessage("shelf-resume-downloads", { session }));
 
   function playbackScope(collection, audioSelection) {
     return { collection, audioSelection, entryIds: new Set() };
+  }
+
+  function playingEntryId() {
+    return (mpv.getNative("playlist") ?? []).find(entry => entry.playing)?.id;
+  }
+
+  function isCurrentAudioEpisode(episode) {
+    return episode.playback === shelfPlayback && episode.entryId != null &&
+      episode.media === mpv.getString("path") && episode.entryId === playingEntryId();
   }
 
   function rememberPlaylist(playback, startedHere = false) {
@@ -189,12 +202,18 @@ if (players.getLabel() === PLAYER_LABEL) {
       setTimeout(() => players.postMessage("shelf-frame", {session:active.session,index}),0);
     }
     // Wait for the real frame, not the torrent's loading surface.
-    if (preloadedAudio && shelfPlayback === preloadedAudio.playback && preloadedAudio.media === mpv.getString("path")) {
-      const { path, tracks, notice } = preloadedAudio;
-      const { collection } = shelfPlayback;
-      preloadedAudio = null;
+    const episode = episodeAudio;
+    if (episode && !episode.ready && isCurrentAudioEpisode(episode)) {
+      episode.ready = true;
+      const { collection, audioSelection } = episode.playback;
+      // A choice made after preload but before the first frame still belongs
+      // to this episode; report only the result of the latest selection.
+      const audio = episode.selection === audioSelection ? episode.preloaded : selectEmbeddedAudio(episode, audioSelection);
+      episode.preloaded = null;
+      if (!audio) return;
+      const { tracks, notice } = audio;
       if (notice) core.osd(notice);
-      setTimeout(() => players.postMessage("shelf-audio-tracks", { collection, path, tracks }), 0);
+      setTimeout(() => players.postMessage("shelf-audio-tracks", { collection, path: episode.path, tracks }), 0);
     }
   });
   players.onMessage("shelf-cancel-open", ({ session }) => {
@@ -213,11 +232,16 @@ if (players.getLabel() === PLAYER_LABEL) {
     pending = { path, position, playback: playbackScope(collection, audioSelection) };
     core.open(path);
   });
-  players.onMessage("shelf-audio-selection", ({ collection, audioSelection }) => {
-    // These may refer to the same scope. Update the next preload, never the
-    // current aid; on_preloaded must not read IINA's shared preferences.
+  players.onMessage("shelf-audio-selection", ({ collection, audioSelection, applyNow = false }) => {
+    // These may refer to the same scope. Keep future preloads up to date;
+    // on_preloaded must not read IINA's shared preferences.
     for (const scope of [shelfPlayback, pending?.playback, queue?.playback]) {
       if (scope?.collection === collection) scope.audioSelection = audioSelection;
+    }
+    const episode = episodeAudio;
+    if (applyNow && episode?.ready && episode.playback.collection === collection && isCurrentAudioEpisode(episode)) {
+      const audio = selectEmbeddedAudio(episode, audioSelection);
+      if (audio?.notice) core.osd(audio.notice);
     }
   });
 
@@ -253,7 +277,7 @@ if (players.getLabel() === PLAYER_LABEL) {
     pending = { playback: active.playback, path, online: true, position: position ?? 0 };
   });
   mpv.addHook("on_preloaded", 5, () => {
-    preloadedAudio = null;
+    episodeAudio = null;
     if (queue?.stage === "surface") return;
     const media = mpv.getString("path");
     const path = fileURLPath(media) ?? media;
@@ -265,8 +289,8 @@ if (players.getLabel() === PLAYER_LABEL) {
       shelfPlayback = null;
     }
     if (shelfPlayback) {
-      const audio = selectEmbeddedAudio(shelfPlayback.audioSelection);
-      if (audio) preloadedAudio = { playback: shelfPlayback, media, path, ...audio };
+      episodeAudio = { playback: shelfPlayback, entryId: playingEntryId(), media, path, ready: false };
+      episodeAudio.preloaded = selectEmbeddedAudio(episodeAudio, shelfPlayback.audioSelection);
     }
   });
   mpv.addHook("on_load_fail", 5, () => {

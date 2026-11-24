@@ -219,12 +219,14 @@ function selectAudio(collection, index) {
   // An import may change selected before its snapshot reaches the open menu.
   if (!collectionOrder.has(collection)) return;
   const choice = audioChoices.get(collection);
-  if (!choice || index === choice.selectedIndex || (index !== null && !isTrackIndex(choice.tracks, index))) return;
-  saveAudioChoice(collection, { ...choice, selectedIndex: index });
-  // Global owns persistence. Player selections will use the same publication
-  // path after saving; a live switch is a separate player action.
-  if (playerId !== null) players.postMessage(playerId, "shelf-audio-selection", { collection, audioSelection: selectedAudio(collection) });
-  if (collection === selected) sendState();
+  if (!choice || (index !== null && !isTrackIndex(choice.tracks, index))) return;
+  const changed = index !== choice.selectedIndex;
+  if (changed) saveAudioChoice(collection, { ...choice, selectedIndex: index });
+  // Clicking the checked item is also explicit: IINA may be playing a one-episode replacement.
+  if (playerId !== null) players.postMessage(playerId, "shelf-audio-selection", {
+    collection, audioSelection: selectedAudio(collection), applyNow: true,
+  });
+  if (changed && collection === selected) sendState();
 }
 
 function saveTorrents() {
