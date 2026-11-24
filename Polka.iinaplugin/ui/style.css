@@ -207,9 +207,9 @@ button:disabled { cursor: default; }
 .workspace { grid-area: workspace; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .workspace-scroll { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; }
 .content { padding: 16px var(--gutter); }
-.collection-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.collection-header { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
 .collection-copy { flex: 1; }
-.audio-trigger { flex: none; max-width: 48%; min-height: 28px; margin-right: 14px; padding: 4px 9px; border-radius: 8px; font-size: 12px; font-weight: 400; }
+.audio-trigger { flex: none; max-width: 48%; min-height: 28px; padding: 4px 9px; border-radius: 8px; font-size: 12px; font-weight: 400; }
 .audio-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .audio-trigger .icon { width: 18px; height: 18px; color: var(--secondary); }
 .collection-kind { color: var(--quiet); margin-bottom: 4px; }
@@ -247,12 +247,12 @@ button:disabled { cursor: default; }
   top: 0;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   padding-block: 8px;
   margin: -8px 0 6px;
   background: var(--window);
 }
-.episode-heading { flex: none; margin-right: auto; gap: 9px; }
+.episode-heading { flex: none; margin-right: auto; gap: 8px; }
 .episode-count {
   min-width: 24px;
   padding: 1px 8px 2px;
@@ -452,7 +452,7 @@ button:disabled { cursor: default; }
   .collection-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .content { padding-top: 17px; }
   .collection-header { align-items: flex-start; margin-bottom: 13px; }
-  .audio-trigger { margin: 2px 0 0; }
+  .audio-trigger { margin-top: 2px; }
   .compact-folders { display: inline-flex; align-items: center; gap: 4px; min-width: min(144px, 100%); max-width: 100%; min-height: 32px; padding: 4px 5px 4px 6px; border-radius: 8px; background: var(--control); font-size: 14px; font-weight: 500; line-height: 20px; letter-spacing: -.12px; }
   .chevron { width: 18px; color: var(--secondary); }
   .folder-actions { margin-top: 2px; }
@@ -464,7 +464,7 @@ button:disabled { cursor: default; }
   .selection-hint { margin-right: 0; }
 }
 @media (max-width: 440px) {
-  .episode-toolbar { flex-wrap: wrap; gap: 9px 11px; margin-bottom: 4px; }
+  .episode-toolbar { flex-wrap: wrap; row-gap: 9px; margin-bottom: 4px; }
   .episode-heading { flex: 1 1 100%; }
   .episode-toolbar .search { flex: 1; }
   .episode-row { scroll-margin-top: 82px; }
