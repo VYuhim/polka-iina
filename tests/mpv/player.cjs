@@ -5,6 +5,7 @@ const { dirname, join, resolve } = require("node:path");
 const { createInterface } = require("node:readline");
 const { pathToFileURL } = require("node:url");
 const { createContext, runInContext } = require("node:vm");
+const { permissions } = require("../../Polka.iinaplugin/Info.json");
 
 function loadPlugin(entry, iina, timers) {
   const context = createContext({
@@ -27,11 +28,12 @@ function loadPlugin(entry, iina, timers) {
 
 // Only IINA is adapted. Load the shipped player and its own modules; hooks,
 // tracks, decoding, playback position and playlist events all belong to mpv.
-async function openPlayer(folder, label) {
+async function openPlayer(folder, label, savedAudio) {
   const socket = join(folder, "mpv.sock");
-  const child = spawn("mpv", ["--no-config", "--no-terminal", "--idle", "--pause", "--vo=null", "--ao=null",
+  const args = ["--no-config", "--no-terminal", "--idle", "--pause", "--vo=null", "--ao=null",
     `--watch-later-dir=${join(folder, "watch-later")}`,
-    `--script=${join(__dirname, "hooks.lua")}`, `--input-ipc-server=${socket}`, "--input-ipc-client=fd://3"],
+    `--script=${join(__dirname, "hooks.lua")}`, `--input-ipc-server=${socket}`, "--input-ipc-client=fd://3"];
+  const child = spawn(process.env.POLKA_LIBMPV_RUNNER || "mpv", args,
     { stdio: ["ignore", "ignore", "inherit", "pipe"] });
   const ipc = child.stdio[3];
   const events = new EventEmitter();
@@ -39,8 +41,10 @@ async function openPlayer(folder, label) {
   const sent = new EventEmitter();
   const hooks = new EventEmitter();
   const prefs = new Map([["folders", JSON.stringify([folder])]]);
+  if (savedAudio) prefs.set("collectionAudio", JSON.stringify([[folder, savedAudio]]));
   const timers = [];
   let interceptOpen;
+  let runningHook = false;
   function command(...args) {
     const reply = JSON.parse(execFileSync("python3", [join(__dirname, "ipc.py"), socket, JSON.stringify(args)]));
     if (reply.error === "success") return reply.data;
@@ -77,6 +81,7 @@ async function openPlayer(folder, label) {
         if (intercept) intercept(open);
         else open();
       },
+      osd: text => { if (permissions.includes("show-osd")) events.emit("osd", text); },
       seekTo: at => command("seek", at, "absolute+exact"),
       window: { loaded: false },
     },
@@ -86,26 +91,39 @@ async function openPlayer(folder, label) {
     },
     preferences: { get: key => prefs.get(key), set: (key, value) => prefs.set(key, value), sync() {} },
   };
-  loadPlugin("player.js", iina, timers);
+  // mpv hooks only use data already delivered by the global bridge.
+  loadPlugin("player.js", { ...iina, preferences: {
+    ...iina.preferences,
+    get(key) {
+      if (runningHook) throw new Error(`mpv hook read shared preference: ${key}`);
+      return key === "collectionAudio" ? undefined : prefs.get(key);
+    },
+  } }, timers);
 
   const lines = createInterface({ input: ipc });
   lines.on("line", line => {
     const message = JSON.parse(line);
     if (message.request_id === 1) events.emit("ready");
     if (message.event === "client-message" && message.args[0] === "iina-hook") {
+      runningHook = true;
       try { hooks.emit(message.args[1]); }
-      finally { command("script-message-to", "hooks", "continue"); }
+      finally {
+        runningHook = false;
+        command("script-message-to", "hooks", "continue");
+      }
     } else if (message.event === "file-loaded") {
       const path = get("path");
       events.emit("iina.file-loaded", path.startsWith("/") ? pathToFileURL(path).href : path);
       events.emit("loaded", path);
+    } else if (message.event === "property-change") {
+      events.emit(`mpv.${message.name}.changed`, message.data);
     } else if (message.event) {
       if (message.event === "start-file") events.emit("iina.file-started");
       events.emit(`mpv.${message.event}`, message);
     }
   });
   const ready = once(events, "ready", { signal: AbortSignal.timeout(5000) });
-  ipc.write('{"command":["get_property","mpv-version"],"request_id":1}\n');
+  ipc.write('{"command":["observe_property",2,"playlist-count"]}\n{"command":["get_property","mpv-version"],"request_id":1}\n');
   await ready;
   async function load(action) {
     const [[path]] = await Promise.all([
@@ -120,7 +138,9 @@ async function openPlayer(folder, label) {
       interceptOpen = resolve;
       return promise;
     },
-    playFromShelf: path => load(() => messages.emit("shelf-play", { collection: folder, path })),
+    playFromShelf: path => load(() => messages.emit("shelf-play", {
+      collection: folder, generation: null, path, audioSelection: savedAudio?.tracks[savedAudio.selectedIndex] ?? null,
+    })),
     startGlobal: api => loadPlugin("global.js", { ...iina, ...api, utils: { ...iina.utils, ...api.utils } }, timers),
     async close() {
       timers.forEach(clearInterval);

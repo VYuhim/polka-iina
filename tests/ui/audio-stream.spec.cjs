@@ -6,6 +6,30 @@ const collection = `polka-torrent://${hash}`;
 const base = `http://127.0.0.1:12345/${"a".repeat(32)}/`;
 const playbackBase = `http://127.0.0.1:12346/${"b".repeat(32)}/`;
 
+test("Полка передаёт сохранённую озвучку при подготовке плеера, до запуска торрент-потока", async ({ page }) => {
+  const host = await openPluginWindow(page, {
+    saved: {
+      torrents: [hash], selectedFolder: collection,
+      collectionAudio: [[collection, {
+        tracks: [{ title: "Оригинал", lang: "eng" }, { title: "LostFilm", lang: "rus" }], selectedIndex: 1,
+      }]],
+    },
+    catalogs: { [`/data/torrents/${hash}.json`]: { hash, name: "Тихий океан", videos: [
+      { index: 5, title: "Маяк", section: "" },
+    ] } },
+    playbackBase,
+  });
+
+  await page.getByRole("button", { name: /^Воспроизвести: Маяк/ }).click();
+
+  await expect.poll(() => host.playerMessages.map(({ name, data }) => [name, data])).toEqual([
+    ["shelf-prepare", expect.objectContaining({ path: `${collection}/5`, audioSelection: {
+      title: "LostFilm", lang: "rus", label: "LostFilm",
+    } })],
+    ["shelf-stream", expect.objectContaining({ base: playbackBase })],
+  ]);
+});
+
 for (const playFirst of [true, false]) {
   test(`поиск озвучки не занимает сеанс просмотра (${playFirst ? "серия уже играет" : "серию открыли во время поиска"})`, async ({ page }) => {
     const streams = [];

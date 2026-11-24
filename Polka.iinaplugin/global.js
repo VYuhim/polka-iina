@@ -6,6 +6,7 @@ const {
 const { createProgressStore } = require("./progress.js");
 const { createMainQueue } = require("./main-queue.js");
 const { createAudioReader } = require("./audio-reader.js");
+const { AUDIO_CHOICES_PREF, appendAudioTracks, isAudioTrackList, isTrackIndex, readAudioChoices } = require("./audio.js");
 const { makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
 // The host's module loader resolves the installed (or development-linked)
 // bundle; relative paths in utils.exec are not relative to the plugin.
@@ -14,30 +15,11 @@ const onMain = createMainQueue();
 const shelf = createShelfWindow(handleWindowMessage, refresh, windowModulePath, onMain);
 const engine = makeTorrentEngine(windowModulePath, utils, file, onMain);
 const readAudioTracks = createAudioReader(windowModulePath, utils, onMain);
-const AUDIO_CHOICES_PREF = "collectionAudio";
-const audioChoices = readAudioChoices();
+const audioChoices = readAudioChoices(preferences);
 const audioReads = new Map();
 const purgingTorrents = new Set();
 const PURGE_IN_PROGRESS = "Дождитесь удаления загрузок этой раздачи.";
 let importingTorrents = 0;
-
-function readAudioChoices() {
-  const saved = readPreference(preferences, AUDIO_CHOICES_PREF, []);
-  const audio = new Map();
-  for (const entry of Array.isArray(saved) ? saved : []) {
-    if (!Array.isArray(entry) || typeof entry[0] !== "string") continue;
-    const [key, value] = entry;
-    const tracks = value?.tracks;
-    if (!Array.isArray(tracks) || !tracks.every(track => typeof track?.title === "string" && typeof track.lang === "string")) continue;
-    const index = value.selectedIndex;
-    audio.set(key, { tracks, selectedIndex: isTrackIndex(tracks, index) ? index : null });
-  }
-  return audio;
-}
-
-function isTrackIndex(tracks, index) {
-  return Number.isInteger(index) && index >= 0 && index < tracks.length;
-}
 
 function saveAudioChoice(key, choice) {
   // selectedIndex identifies a row in the saved list, never a track number in IINA.
@@ -47,6 +29,22 @@ function saveAudioChoice(key, choice) {
 
 function saveAudioChoices() {
   writePreference(preferences, AUDIO_CHOICES_PREF, [...audioChoices]);
+}
+
+function rememberAudioTracks(key, found) {
+  const choice = audioChoices.get(key) ?? { tracks: [], selectedIndex: null };
+  const tracks = appendAudioTracks(choice.tracks, found);
+  if (tracks === choice.tracks) return false;
+  saveAudioChoice(key, { ...choice, tracks });
+  return true;
+}
+
+function selectedAudio(key) {
+  // null means the collection default. The label is for OSD only; the player
+  // matches title/lang and never receives a saved row index or an mpv track ID.
+  const choice = audioChoices.get(key);
+  const track = choice?.tracks[choice.selectedIndex];
+  return track ? { ...track, label: track.title || `Озвучка №${choice.selectedIndex + 1}` } : null;
 }
 
 let folders = readFolders(preferences);
@@ -74,7 +72,11 @@ function readCollectionOrder() {
 const collectionOrder = readCollectionOrder();
 function saveOrder() { writePreference(preferences, "collectionOrder", [...collectionOrder]); }
 function isCurrentCollection({ collection, generation }) {
-  return collectionOrder.has(collection) && (generation ?? null) === progress.collectionGeneration(collection);
+  return collectionOrder.has(collection) && generation === progress.collectionGeneration(collection);
+}
+function isCollectionVideo(collection, path) {
+  const item = torrents.get(collection);
+  return item ? item.byPath.has(path) : isInLibrary(path, [collection]);
 }
 let selected = collectionOrder.has(previousSelection) ? previousSelection : collectionOrder.values().next().value ?? null;
 if (selected !== previousSelection) writePreference(preferences, "selectedFolder", selected);
@@ -83,6 +85,7 @@ const undisplayedProgress = new Set();
 let lastBatch = null;
 let nextUndoToken = 0;
 let playerId = null;
+let activePlayback = null;
 let appearance = null;
 let contextPlayer = null;
 let starting = null;
@@ -132,6 +135,36 @@ function player() {
     playerId = id;
   }
   return playerId;
+}
+
+function playbackSnapshot(collection) {
+  const generation = progress.collectionGeneration(collection);
+  const positions = new Map();
+  const useShelfPositions = torrents.has(collection) || generation !== null;
+  if (useShelfPositions) {
+    for (const { path } of listing.videos) {
+      const position = progress.startPosition(path, false);
+      if (position > 0) positions.set(pathKey(path), position);
+    }
+  }
+  activePlayback = { collection, generation, positions, useShelfPositions };
+  return { collection, generation, audioSelection: selectedAudio(collection), positions: [...positions] };
+}
+
+function publishResumePositions(paths) {
+  if (!activePlayback?.useShelfPositions || !isCurrentCollection(activePlayback)) return;
+  const { collection, generation, positions } = activePlayback;
+  const updated = [];
+  for (const path of paths) {
+    if (!isCollectionVideo(collection, path)) continue;
+    const key = pathKey(path);
+    const position = progress.startPosition(path, false) ?? 0;
+    if (position === (positions.get(key) ?? 0)) continue;
+    if (position > 0) positions.set(key, position);
+    else positions.delete(key);
+    updated.push([key, position]);
+  }
+  if (updated.length) players.postMessage(playerId, "shelf-resume-positions", { collection, generation, positions: updated });
 }
 
 function selectFolder(path) {
@@ -235,9 +268,12 @@ async function openAudioMenu(key, { retry = false } = {}) {
   if (audioReads.get(key) !== pending) return;
   if (tracks !== undefined) {
     audioReads.delete(key);
-    saveAudioChoice(key, { tracks, selectedIndex: null });
-  } else {
+    if (audioChoices.has(key)) rememberAudioTracks(key, tracks);
+    else saveAudioChoice(key, { tracks, selectedIndex: null });
+  } else if (!audioChoices.has(key)) {
     audioReads.set(key, { status: "error" });
+  } else {
+    audioReads.delete(key);
   }
   if (selected === key && shelf.isReady()) sendState();
 }
@@ -248,6 +284,11 @@ function selectAudio(collection, index) {
   const choice = audioChoices.get(collection);
   if (!choice || index === choice.selectedIndex || (index !== null && !isTrackIndex(choice.tracks, index))) return;
   saveAudioChoice(collection, { ...choice, selectedIndex: index });
+  // Global owns persistence. Player selections will use the same publication
+  // path after saving; a live switch is a separate player action.
+  if (playerId !== null) players.postMessage(playerId, "shelf-audio-selection", {
+    collection, generation: progress.collectionGeneration(collection), audioSelection: selectedAudio(collection),
+  });
   if (collection === selected) sendState();
 }
 
@@ -357,6 +398,10 @@ function finishRemoval(path) {
   audioReads.delete(path);
   if (audioChoices.delete(path)) saveAudioChoices();
   progress.removeCollection(path);
+  if (activePlayback?.collection === path) activePlayback = null;
+  if (playerId !== null) players.postMessage(playerId, "shelf-collection-invalidated", {
+    collection: path, generation: progress.collectionGeneration(path),
+  });
   saveOrder();
   const keys = [...collectionOrder];
   if (selected === path) selectFolder(keys[Math.min(index, keys.length - 1)] ?? null);
@@ -377,7 +422,6 @@ async function play(video, fromStart) {
   }
   cancelStart(true);
   const collection = selected;
-  const context = { collection, generation: progress.collectionGeneration(collection) };
   const item = torrents.get(collection);
   let session = null;
   try {
@@ -390,7 +434,8 @@ async function play(video, fromStart) {
       const id = player();
       session.handedOff = true;
       players.postMessage(id, "shelf-prepare", {
-        ...context, session: session.id, hash: item.hash, path: video.path, title: video.title, ...session.status,
+        ...playbackSnapshot(collection), session: session.id, hash: item.hash, path: video.path,
+        title: video.title, ...session.status,
       });
       shelf.close();
       const base = await session.ready;
@@ -399,7 +444,8 @@ async function play(video, fromStart) {
     } else {
       playing?.close();
       playing = null;
-      players.postMessage(player(), "shelf-play", { ...context, path: video.path, position: progress.startPosition(video.path, fromStart) });
+      players.postMessage(player(), "shelf-play", { ...playbackSnapshot(collection), path: video.path,
+        position: progress.startPosition(video.path, fromStart) });
       shelf.close();
     }
   } catch (error) {
@@ -462,6 +508,7 @@ async function batchAction({ collection, request, action, ids, undoToken } = {})
       } else {
         result.changed = progress.undo(lastBatch.changes);
         result.newer = lastBatch.changes.size - result.changed;
+        if (result.changed) publishResumePositions(lastBatch.changes.keys());
         lastBatch = null;
       }
     } else if (["enqueue", "mark-watched", "reset-progress"].includes(action) && Array.isArray(ids) &&
@@ -480,6 +527,7 @@ async function batchAction({ collection, request, action, ids, undoToken } = {})
         result.unchanged = videos.length - added;
       } else {
         const changes = progress.edit(action, videos);
+        publishResumePositions(changes.keys());
         result.changed = changes.size;
         result.unchanged = videos.length - changes.size;
         if (changes.size) lastBatch = { changes, action, token: ++nextUndoToken };
@@ -510,8 +558,9 @@ players.onMessage("shelf-progress", ({ collection, generation, path, position, d
   if (typeof path !== "string" || (!isInLibrary(path, folders) && !torrents.get(path.slice(0, path.lastIndexOf("/")))?.byPath.has(path)) ||
       !Number.isFinite(position) || position < 0 ||
       !Number.isFinite(duration) || duration <= 0 || !Number.isFinite(openedAt)) return;
-  if (progress.recordPlayback({ path, position, duration, watched, openedAt }) && shelf.isReady()) {
-    undisplayedProgress.add(pathKey(path));
+  if (progress.recordPlayback({ path, position, duration, watched, openedAt })) {
+    if (shelf.isReady()) undisplayedProgress.add(pathKey(path));
+    publishResumePositions([path]);
   }
 }));
 
@@ -521,6 +570,14 @@ players.onMessage("shelf-external-closed", ({ path, openedAt } = {}) => onMain((
   if (progress.get(path)?.openedAt === openedAt && undisplayedProgress.delete(key) &&
       listing.videos.some(video => pathKey(video.path) === key)) sendState();
 }));
+
+players.onMessage("shelf-audio-tracks", ({ collection, generation, path, tracks } = {}) => onMain(() => {
+  if (!isCurrentCollection({ collection, generation }) || !isCollectionVideo(collection, path) || !isAudioTrackList(tracks)) return;
+  if (rememberAudioTracks(collection, tracks) && collection === selected && shelf.isReady()) sendState();
+}));
+
+// Card 07: shelf-audio-manual-selection will carry { collection, generation, path, track: { title, lang } }.
+// Validate the collection generation and episode before persisting any manual selection.
 
 players.onMessage("shelf-stream-displayed", ({ session } = {}) => {
   if (!session || starting?.id !== session) return;

@@ -113,7 +113,7 @@ test("история IINA остаётся, но после удаления и 
   await expect(reopened.getByRole("button", { name: /Воспроизвести: .*Маяк.*Не начато/ })).toBeVisible();
   await shoreRow.click();
   await expect.poll(() => host.playerMessages.find(m => m.name === "shelf-play")?.data)
-    .toEqual({ collection: folder, generation: expect.any(Number), path: shore, position: 0 });
+    .toMatchObject({ collection: folder, generation: expect.any(Number), path: shore, position: 0 });
   await host.reopen();
 
   const finderProgress = { path: shore, position: 300, duration: 2700, openedAt: Date.now(), watched: false };
@@ -126,6 +126,38 @@ test("история IINA остаётся, но после удаления и 
   host.sendPlayerMessage("shelf-external-closed", { path: shore, openedAt: finderProgress.openedAt });
   await expect(shoreRow).toHaveAccessibleName(/На отметке 05:00 из 45:00/);
   await expect(reopened.getByRole("button", { name: /Воспроизвести: .*Маяк.*Не начато/ })).toBeVisible();
+});
+
+test("после повторного добавления список принимает только отчёт плеера текущего поколения", async ({ page }) => {
+  const folder = "/Медиатека/Северный маршрут";
+  const episode = `${folder}/Маяк.mkv`;
+  const host = await openPluginWindow(page, {
+    saved: { folders: [folder] }, chooseFolder: folder, media: { [episode]: original },
+  });
+  const row = page.getByRole("button", { name: /^Воспроизвести: Маяк/ });
+  const launches = () => host.playerMessages.filter(({ name }) => name === "shelf-play").map(({ data }) => data);
+  await row.click();
+  await expect.poll(() => launches()[0]?.generation).toBeNull();
+  await host.reopen();
+
+  await requestRemoval(page);
+  await confirmation(page).getByRole("button", { name: "Убрать папку" }).click();
+  const add = page.getByRole("button", { name: "Добавить папку", exact: true });
+  await expect(add).toBeVisible();
+  await add.click();
+  await row.click();
+  await expect.poll(() => launches()[1]?.generation).toEqual(expect.any(Number));
+  await host.reopen();
+
+  const report = { collection: folder, path: episode };
+  host.sendPlayerMessage("shelf-audio-tracks", { ...report, generation: launches()[0].generation, tracks: lostFilm });
+  host.sendPlayerMessage("shelf-audio-tracks", { ...report, tracks: [{ title: "Без поколения", lang: "rus" }] });
+  host.sendPlayerMessage("shelf-audio-tracks", { ...report, generation: launches()[1].generation, tracks: original });
+  await expect.poll(() => host.state?.audio).toMatchObject({ status: "ready" });
+  await audioButton(page).click();
+
+  await expect(audioMenu(page).getByRole("menuitemradio")).toHaveText(["По умолчанию", "Оригинал"]);
+  expect(host.reads).toEqual([]);
 });
 
 for (const torrent of [false, true]) {

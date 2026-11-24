@@ -10,7 +10,7 @@ function createAudioReader(modulePath, utils, onMain) {
       clearTimeout(deadline);
       try {
         const reply = JSON.parse(line);
-        if (!Array.isArray(reply.tracks) || !reply.tracks.every(t => typeof t?.title === "string" && typeof t.lang === "string")) {
+        if (!isAudioTrackList(reply.tracks)) {
           throw new Error(reply.error || "Некорректный ответ читателя озвучек.");
         }
         resolve(reply.tracks);
@@ -27,3 +27,4 @@ function createAudioReader(modulePath, utils, onMain) {
 }
 
 module.exports = { createAudioReader };
+const { isAudioTrackList } = require("./audio.js");

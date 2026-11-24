@@ -25,7 +25,7 @@ async function connectShelf(page, player, { runAudioReader, chooseFolder } = {})
     utils: {
       chooseFile: async () => chooseFolder,
       exec(binary, args, cwd, stdout) {
-        if (binary.endsWith("/ShelfWindow")) return Promise.reject(new Error("Linux"));
+        if (binary.endsWith("/ShelfWindow")) return Promise.reject(new Error("Native window disabled in the mpv fixture"));
         if (binary.endsWith("/AudioTracks") && runAudioReader) return runAudioReader(args[0], stdout);
         return new Promise(() => {}); // No download service needed for a folder.
       },

@@ -8,11 +8,12 @@
   },
   "entry": "player.js",
   "globalEntry": "global.js",
-  "permissions": ["file-system", "video-overlay"],
+  "permissions": ["file-system", "video-overlay", "show-osd"],
   "preferenceDefaults": {
     "folders": "[]",
     "torrents": "[]",
     "collectionOrder": "[]",
+    "collectionAudio": "[]",
     "libraryVersion": "1",
     "selectedFolder": "null",
     "progress": "{}"
