@@ -1,10 +1,12 @@
-const { execFileSync } = require("node:child_process");
+const { execFile, execFileSync } = require("node:child_process");
 const { once } = require("node:events");
 const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { promisify } = require("node:util");
 const { expect, test: base } = require("@playwright/test");
+const { createAudioReadGate } = require("../fixtures/audio-read-gate.cjs");
 const { openPlayer } = require("./player.cjs");
 const { connectShelf } = require("./shelf.cjs");
 
@@ -24,6 +26,69 @@ function episode(folder, name, ...tracks) {
   const file = join(folder, name);
   execFileSync("sh", ["tests/fixtures/audio-episode.sh", file, ...tracks]);
   return file;
+}
+
+const execFileAsync = promisify(execFile);
+
+for (const [name, paused] of [
+  ["поиск озвучек не снимает паузу и не меняет таймкод 12:30", true],
+  ["серия продолжает играть во время фонового поиска озвучек без перемотки", false],
+]) {
+  test(name, async ({ page, folder, player }) => {
+    const first = episode(folder, "1 — Берег.mkv", "LostFilm", "Оригинал", "2");
+    const playing = episode(folder, "2 — Маяк.mkv", "Оригинал", "Дубляж", paused ? "760" : "90");
+    const audioGate = createAudioReadGate();
+    const shelf = await connectShelf(page, player, {
+      async runAudioReader(path, stdout) {
+        // Use a separate Linux process instead of the macOS AudioTracks helper.
+        const held = audioGate.hold(path);
+        const [{ stdout: metadata }] = await Promise.all([execFileAsync("ffprobe", [
+          "-v", "error", "-select_streams", "a", "-show_entries", "stream_tags=title,language",
+          "-of", "json", path,
+        ]), held]);
+        const tracks = JSON.parse(metadata).streams.map(({ tags }) => ({
+          title: tags?.title ?? "", lang: tags?.language ?? "",
+        }));
+        const line = JSON.stringify({ tracks }) + "\n";
+        stdout(line);
+        return { status: 0, stdout: line, stderr: "" };
+      },
+    });
+    await player.load(() => player.command("loadfile", playing, "replace"));
+    const start = paused ? 750 : 25;
+    player.command("seek", start, "absolute+exact");
+    await expect.poll(() => player.get("seeking")).toBe(false);
+    await expect.poll(() => player.get("time-pos")).toBeCloseTo(start, 1);
+    await shelf.open();
+    if (!paused) {
+      player.command("set_property", "pause", false);
+      await expect.poll(() => player.get("time-pos")).toBeGreaterThan(start);
+    }
+    expect(player.get("pause")).toBe(paused);
+    const playbackEvents = [];
+    for (const event of ["seek", "start-file", "end-file"]) {
+      player.events.on(`mpv.${event}`, () => playbackEvents.push(event));
+    }
+
+    await page.getByRole("button", { name: /^Озвучка:/ }).click();
+    const menu = page.getByRole("menu", { name: /озвучка коллекции/i });
+    await expect(menu.getByText("Ищем озвучки…")).toBeVisible();
+    await expect.poll(() => audioGate.pendingPaths).toEqual([first]);
+    const atReadStart = player.get("time-pos");
+    if (paused) expect(atReadStart).toBeCloseTo(start, 1);
+    else await expect.poll(() => player.get("time-pos")).toBeGreaterThan(atReadStart + 0.4);
+    const during = player.get("time-pos");
+    expect(player.get("pause")).toBe(paused);
+    expect(player.get("path")).toBe(playing);
+    audioGate.release();
+
+    await expect(menu.getByRole("menuitemradio", { name: "LostFilm" })).toBeVisible();
+    if (paused) expect(player.get("time-pos")).toBeCloseTo(start, 1);
+    else await expect.poll(() => player.get("time-pos")).toBeGreaterThan(during + 0.4);
+    expect(player.get("pause")).toBe(paused);
+    expect(player.get("path")).toBe(playing);
+    expect(playbackEvents).toEqual([]);
+  });
 }
 
 test("с Полки звучит первая встроенная озвучка, даже если основной отмечена третья", async ({ page, folder, player }) => {

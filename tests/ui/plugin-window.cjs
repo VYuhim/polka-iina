@@ -7,7 +7,7 @@ const { pathToFileURL } = require("node:url");
 
 async function openPluginWindow(page, {
   media = {}, chooseFolder, saved = {}, catalogs = {}, jobs = {}, nativeChrome = false, readAudio,
-  serveAudio, playbackBase, runProcess, dataRoot,
+  serveAudio, playbackBase, runProcess, dataRoot, audioGate,
 }) {
   const root = path.resolve("Polka.iinaplugin");
   const receivers = new Map(), menuItems = new Map(), timers = [];
@@ -15,13 +15,15 @@ async function openPluginWindow(page, {
   const files = new Map(Object.entries(catalogs).map(([k, v]) => [k, JSON.stringify(v)]));
   const observed = { reads: [], engineCommands: [], players: [], playerMessages: [], prefs, files };
   const mounted = Promise.withResolvers();
+  const downloadsReady = Promise.withResolvers();
   const resolvePath = p => p.replace(/^@(data|tmp)\//, (_, dir) => `${dataRoot ?? ""}/${dir}/`);
   let mailbox;
   let windowProcess;
   let windowMessage = 0;
   let fallbackOpen = false;
-  function deliver(name, data) {
-    return page.evaluate(([n, d]) => window.deliver(n, d), [name, data]);
+  async function deliver(name, data) {
+    await page.evaluate(([n, d]) => window.deliver(n, d), [name, data]);
+    if (name === "state") observed.state = JSON.parse(decodeURIComponent(data.encoded));
   }
   const iina = {
     console,
@@ -36,7 +38,11 @@ async function openPluginWindow(page, {
       list: dir => Object.keys(media).filter(p => path.dirname(p) === dir).map(p => ({ filename: path.basename(p), isDir: false })),
       exists: p => files.has(resolvePath(p)) || Object.hasOwn(media, resolvePath(p)) ||
         Boolean(dataRoot && fs.existsSync(resolvePath(p))),
-      read: p => files.get(resolvePath(p)) ?? (dataRoot && fs.readFileSync(resolvePath(p), "utf8")),
+      read(p) {
+        const name = resolvePath(p);
+        if (name === `${mailbox}/state`) downloadsReady.resolve();
+        return files.get(name) ?? (dataRoot && fs.readFileSync(name, "utf8"));
+      },
       delete(p) {
         const name = resolvePath(p);
         if (!files.delete(name) && dataRoot) fs.rmSync(name, { force: true });
@@ -81,6 +87,7 @@ async function openPluginWindow(page, {
             return new Promise(() => {});
           case "AudioTracks": {
             observed.reads.push(args[0]);
+            if (audioGate) await audioGate.hold(args[0]);
             const tracks = readAudio ? await readAudio(args[0]) : media[args[0]];
             const line = JSON.stringify(tracks ? { tracks } : { error: "Файл недоступен" }) + "\n";
             stdout?.(line);
@@ -126,6 +133,8 @@ async function openPluginWindow(page, {
     window.iina = { nativeChrome, onMessage: (name, fn) => listeners.set(name, fn), postMessage: window.sendToPlugin };
   }, nativeChrome);
   load(path.join(root, "global.js"));
+  // Drain the simulated manager's initial snapshot before opening the window.
+  if (!runProcess) await downloadsReady.promise;
   observed.open = menuItems.get("Открыть полку");
   observed.open();
   await mounted.promise;
