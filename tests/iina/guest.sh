@@ -43,8 +43,9 @@ defaults write com.colliderli.iina actionAfterLaunch -int 2
 defaults write com.colliderli.iina pauseWhenOpen -bool true
 defaults write com.colliderli.iina enableAdvancedSettings -bool true
 defaults write com.colliderli.iina enableLogging -bool true
-# Hosted runners start with an empty profile, unlike a prepared Tart image.
-touch "${plugins%/plugins}/.firstLaunchAfter1.5.1"
+# As in a prepared Tart image, finish first-run setup before testing.
+# Installing bundled plugins creates a player before Полка's global entry loads.
+touch "${plugins%/plugins}/.firstLaunchAfter1.5.1" "${plugins%/plugins}/.installedDefaultPlugins"
 defaults write com.colliderli.iina SUEnableAutomaticChecks -bool false
 echo "Открываю IINA: вторая серия, сохранённая позиция 00:30, воспроизведение на паузе"
 open -a "$app"
