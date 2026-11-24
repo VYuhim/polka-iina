@@ -14,6 +14,7 @@ const audioButton = (page, title = "по умолчанию") => page.getByRole(
 const audioMenu = page => page.getByRole("menu", { name: "Озвучка коллекции" });
 const lostFilm = [{ title: "LostFilm", lang: "rus" }];
 const original = [{ title: "Оригинал", lang: "eng" }];
+const addFromWelcome = page => page.getByRole("main").getByRole("button", { name: "Добавить на полку", exact: true });
 
 test("подтверждение предупреждает о сбросе только при удалении коллекции; отмена ничего не отправляет", async ({ page }) => {
   const folder = "/Медиатека/Северный маршрут", torrent = "polka-torrent://route";
@@ -54,7 +55,7 @@ test("после удаления папки её файлы остаются, �
   fs.writeFileSync(episode, JSON.stringify(lostFilm));
   fs.writeFileSync(notes, "Краткое описание");
   const host = await openPluginWindow(page, {
-    dataRoot, saved: { folders: [folder] }, chooseFolder: folder,
+    dataRoot, saved: { folders: [folder] }, collectionPick: { kind: "folder", path: folder },
     readAudio: source => JSON.parse(fs.readFileSync(source, "utf8")),
   });
   await audioButton(page).click();
@@ -64,7 +65,7 @@ test("после удаления папки её файлы остаются, �
   await requestRemoval(page);
   await confirmation(page).getByRole("button", { name: "Убрать папку" }).click();
   await expect(audioButton(page, "LostFilm")).toBeHidden();
-  const addFolder = page.getByRole("button", { name: "Добавить папку", exact: true });
+  const addFolder = addFromWelcome(page);
   await expect(addFolder).toBeVisible();
   expect(fs.readFileSync(episode, "utf8")).toBe(JSON.stringify(lostFilm));
   expect(fs.readFileSync(notes, "utf8")).toBe("Краткое описание");
@@ -104,8 +105,10 @@ test("история IINA остаётся, но после удаления и 
   await page.close();
 
   const reopened = await context.newPage();
-  const host = await openPluginWindow(reopened, { media, chooseFolder: folder, saved: first.savedPreferences() });
-  await reopened.getByRole("button", { name: "Добавить папку", exact: true }).click();
+  const host = await openPluginWindow(reopened, {
+    media, collectionPick: { kind: "folder", path: folder }, saved: first.savedPreferences(),
+  });
+  await reopened.getByRole("banner").getByRole("button", { name: "Добавить на полку", exact: true }).click();
   const shoreRow = reopened.getByRole("button", { name: /Воспроизвести: .*Берег/ });
   await expect(shoreRow).toBeVisible();
   host.sendPlayerMessage("shelf-context", { entries: history });
@@ -132,7 +135,7 @@ test("после повторного добавления список прин
   const folder = "/Медиатека/Северный маршрут";
   const episode = `${folder}/Маяк.mkv`;
   const host = await openPluginWindow(page, {
-    saved: { folders: [folder] }, chooseFolder: folder, media: { [episode]: original },
+    saved: { folders: [folder] }, collectionPick: { kind: "folder", path: folder }, media: { [episode]: original },
   });
   const row = page.getByRole("button", { name: /^Воспроизвести: Маяк/ });
   const launches = () => host.playerMessages.filter(({ name }) => name === "shelf-play").map(({ data }) => data);
@@ -143,7 +146,7 @@ test("после повторного добавления список прин
   await requestRemoval(page);
   await confirmation(page).getByRole("button", { name: "Убрать папку" }).click();
   await expect.poll(() => host.state?.selected).toBeNull();
-  const add = page.getByRole("button", { name: "Добавить папку", exact: true });
+  const add = addFromWelcome(page);
   await expect(add).toBeVisible();
   await add.click();
   await row.click();
@@ -167,7 +170,7 @@ test("после переименования снятой папки и пов�
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(episode, "");
   const host = await openPluginWindow(page, {
-    dataRoot: testInfo.outputPath("plugin-data"), chooseFolder: folder,
+    dataRoot: testInfo.outputPath("plugin-data"), collectionPick: { kind: "folder", path: folder },
     saved: { folders: [folder], collectionProgressResets: { [folder]: 42 } },
   });
   const row = page.getByRole("button", { name: /^Воспроизвести: Маяк/ });
@@ -179,7 +182,7 @@ test("после переименования снятой папки и пов�
   await requestRemoval(page);
   await confirmation(page).getByRole("button", { name: "Убрать папку" }).click();
   await expect.poll(() => host.state?.selected).toBeNull();
-  const add = page.getByRole("button", { name: "Добавить папку", exact: true });
+  const add = addFromWelcome(page);
   await expect(add).toBeVisible();
   fs.renameSync(folder, testInfo.outputPath("Архив"));
   fs.mkdirSync(folder);
@@ -239,9 +242,9 @@ for (const torrent of [false, true]) {
 
       if (readd) {
         // The native toolbar sends the dialog's chosen path outside the WebView.
-        await page.evaluate(({ torrent, folder }) => window.iina.postMessage(
-          torrent ? "torrent-picked" : "folder-picked", { path: torrent ? "/Медиатека/route.torrent" : folder },
-        ), { torrent, folder });
+        await page.evaluate(pick => window.iina.postMessage("collection-picked", pick), {
+          kind: torrent ? "torrent" : "folder", path: torrent ? "/Медиатека/route.torrent" : folder,
+        });
         await expect(title).toBeVisible();
         await audioButton(page).click();
         await expect(menu.getByRole("menuitemradio")).toHaveText(["По умолчанию", "Оригинал"]);

@@ -476,9 +476,7 @@ button:disabled { cursor: default; }
   .library-header { gap: 4px; padding-inline: 8px; }
   .brand { gap: 4px; }
   .brand-mark { width: 32px; height: 32px; }
-  .brand-caption, .library-actions .button { white-space: nowrap; }
-  .library-actions { gap: 6px; }
-  #add-torrent { padding-inline: 9px; }
+  .brand-caption { white-space: nowrap; }
   .episode-button:not(.episode-choice):has(.download-state:not([hidden])) {
     display: grid;
     grid-template: "file number title position" auto ". . transfer transfer" auto /

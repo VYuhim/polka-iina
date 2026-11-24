@@ -160,7 +160,7 @@ async function removeAndReadd(page) {
   await page.getByRole("menuitem", { name: "Убрать с Полки…" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Убрать папку" }).click();
   await expect(page.getByRole("button", { name: "Действия с коллекцией" })).toBeHidden();
-  await page.getByRole("button", { name: "Добавить папку", exact: true }).click();
+  await page.getByRole("main").getByRole("button", { name: "Добавить на полку", exact: true }).click();
 }
 
 test("сброшенная папка начинает первую серию и автопереход с начала, несмотря на watch-later", async ({ page, folder, player }) => {
@@ -606,8 +606,8 @@ test.describe("сохранённая озвучка LostFilm", () => {
     const playing = audioEpisode(other, "Маяк", [{ title: "Кубик в Кубе" }, original]);
     const shelf = await connectShelf(page, player, { chooseFolder: other });
     await shelf.open();
-    await page.getByRole("button", { name: "Добавить папку" }).click();
-    await expect(page.getByRole("heading", { name: "Северный маршрут" })).toBeVisible();
+    await page.getByRole("banner").getByRole("button", { name: "Добавить на полку", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Северный маршрут", exact: true })).toBeVisible();
     expect(await player.load(() => page.getByRole("button", { name: /^Воспроизвести: Маяк/ }).click())).toBe(playing);
     expect(player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
     await shelf.open();

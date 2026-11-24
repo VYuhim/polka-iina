@@ -201,7 +201,7 @@ function sendState(batchResult) {
   };
 
   // Transport file-derived strings as data, not as part of the host's WebView script.
-  shelf.postMessage("state", { encoded: encodeURIComponent(JSON.stringify(state)) }, { appearance, hasFolders: state.collections.length > 0 });
+  shelf.postMessage("state", { encoded: encodeURIComponent(JSON.stringify(state)) }, { appearance });
   if (shelf.isReady()) undisplayedProgress.clear();
   if (pendingNotice && shelf.isReady()) {
     shelf.postMessage("notice", { encoded: encodeURIComponent(pendingNotice) });
@@ -337,11 +337,6 @@ async function importTorrent(path) {
 async function chooseTorrent() {
   const chosen = await utils.chooseFile("Добавить торрент с фильмом или сериалом", { allowedFileTypes: ["torrent"] });
   if (typeof chosen === "string") { openShelf(); await importTorrent(chosen); }
-}
-
-async function addFolder() {
-  const chosen = await utils.chooseFile("Выберите папку с сериалом или курсом", { chooseDir: true });
-  addChosenFolder(chosen);
 }
 
 function addChosenFolder(chosen) {
@@ -657,15 +652,11 @@ function handleWindowMessage(name, data = {}) {
       refresh();
       if (selected && !listing.error) notify(`Список обновлён. Видео: ${listing.videos.length}.`);
       break;
-    case "add": addFolder().catch(() => notify("Не удалось добавить папку.")); break;
-    case "folder-picked": addChosenFolder(data.path); break;
     case "collection-picked":
       if (data.kind === "folder") addChosenFolder(data.path);
       else if (data.kind === "torrent") importTorrent(data.path);
       break;
     case "collection-picker-error": notify("Не удалось выбрать папку или торрент-файл."); break;
-    case "add-torrent": chooseTorrent().catch(() => notify("Не удалось открыть выбор торрент-файла.")); break;
-    case "torrent-picked": importTorrent(data.path); break;
     case "cancel-start": cancelStart(); break;
     case "resume-downloads":
       if (engine.downloads.state.paused) engine.downloads.command("resume").catch((e) => notify(e.message));
@@ -744,7 +735,9 @@ players.onMessage("shelf-launch-status", (busy, label) => {
 });
 
 menu.addItem(menu.item("Открыть полку", openShelf));
-menu.addItem(menu.item("Добавить торрент…", () => handleWindowMessage("add-torrent")));
+menu.addItem(menu.item("Добавить торрент…", () => {
+  chooseTorrent().catch(() => notify("Не удалось открыть выбор торрент-файла."));
+}));
 
 engine.downloads.init((state) => {
   if (shelf.isReady()) sendState();

@@ -50,7 +50,7 @@ for (const remove of [false, true]) {
           return done;
         },
       });
-      await page.evaluate(source => window.iina.postMessage("torrent-picked", { path: source }), source);
+      await page.evaluate(path => window.iina.postMessage("collection-picked", { kind: "torrent", path }), source);
       const lighthouseRow = page.getByRole("button", { name: /Воспроизвести: .*Маяк/ });
       const shoreRow = page.getByRole("button", { name: /Воспроизвести: .*Берег/ });
       await expect(lighthouseRow).toHaveAccessibleName(/Скачано.*Просмотрено/);

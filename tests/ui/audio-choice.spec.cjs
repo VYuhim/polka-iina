@@ -78,7 +78,7 @@ test("после добавления другой папки запоздалы
   const route = "/Медиатека/Северный маршрут";
   const shore = "/Медиатека/Дальний берег";
   await openPluginWindow(page, {
-    saved: { folders: [route] }, chooseFolder: shore,
+    saved: { folders: [route] }, collectionPick: { kind: "folder", path: shore },
     media: { [`${route}/1.mkv`]: tracks, [`${shore}/1.mkv`]: [{ title: "Другая студия", lang: "rus" }] },
   });
   await audioButton(page, defaultButton).click();
@@ -98,7 +98,7 @@ test("после добавления другой папки запоздалы
       window.deliver = deliver;
       deliver("state", latest);
     };
-    return window.iina.postMessage("add");
+    return window.iina.postMessage("add-to-shelf", {});
   });
   await expect.poll(() => page.evaluate(() => window.heldSelection())).toBe(shore);
   await lostFilm.click();

@@ -4,11 +4,11 @@ const { openPluginWindow } = require("./plugin-window.cjs");
 
 test("добавление папки не запускает читатель; меню показывает озвучки только первой серии по порядку Полки", async ({ page }) => {
   const folder = "/Медиатека/Северный маршрут";
-  const host = await openPluginWindow(page, { chooseFolder: folder, media: {
+  const host = await openPluginWindow(page, { collectionPick: { kind: "folder", path: folder }, media: {
     [`${folder}/10.mkv`]: [{ title: "Другая студия", lang: "rus" }],
     [`${folder}/2.mkv`]: [{ title: "LostFilm", lang: "rus" }, { title: "Оригинал", lang: "eng" }],
   } });
-  await page.getByRole("button", { name: "Добавить папку", exact: true }).click();
+  await page.getByRole("main").getByRole("button", { name: "Добавить на полку", exact: true }).click();
   const audio = page.getByRole("button", { name: "Озвучка: по умолчанию" });
   await expect(audio).toBeVisible();
   expect(host.reads).toEqual([]);

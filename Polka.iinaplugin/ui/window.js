@@ -4,7 +4,7 @@
   const byId = (id) => document.getElementById(id);
   const ui = {
     app: byId("app"),
-    addFolder: byId("add-folder"),
+    addToShelfHeader: byId("add-to-shelf-header"),
     folderCount: byId("folder-count"),
     folderList: byId("folder-list"),
     folderSidebar: byId("folder-sidebar"),
@@ -40,7 +40,6 @@
     welcomeCopy: byId("welcome-copy"),
     welcomeAction: byId("welcome-action"),
     welcomeActionLabel: byId("welcome-action-label"),
-    welcomeTorrent: byId("welcome-torrent"),
     continueTitle: byId("continue-title"),
     continueSection: byId("continue-section"),
     continueTime: byId("continue-time"),
@@ -204,8 +203,6 @@
     ui.welcomeCopy.textContent = copy;
     ui.welcomeActionLabel.textContent = label;
     ui.welcomeAction.hidden = command === null;
-    ui.welcomeTorrent.hidden = command !== "add";
-    ui.addFolder.hidden = command === "add";
   }
 
   function showLoadError() {
@@ -532,7 +529,6 @@
       if (pauseWasHidden) ui.feedbackStatus.textContent = `Загрузка на паузе. ${detail} Затем нажмите «Продолжить загрузки».`;
     }
     byId("find-shortcut").disabled = !state.episodes.length;
-    ui.addFolder.hidden = false;
     ui.welcome.hidden = Boolean(collection);
     if (!collection) {
       ui.continueRow.hidden = true;
@@ -545,9 +541,9 @@
       } else {
         showWelcome(
           "Полка пока пуста",
-          "Добавьте папку с видео или файл .torrent.\nПолка запомнит, на какой серии и секунде вы остановились.",
-          "add",
-          "Добавить папку",
+          "Добавьте папку с видео или файл .torrent.",
+          "add-to-shelf",
+          "Добавить на полку",
         );
       }
       return;
@@ -651,7 +647,9 @@
       focusContent();
     } else if (active && active !== document.body && (!active.isConnected || active.closest("[hidden]"))) {
       if (active.classList.contains("folder-button")) {
-        (folderButtons.get(active.dataset.path)?.button || folderButtons.get(state.selected)?.button || ui.addFolder).focus();
+        const button = folderButtons.get(active.dataset.path)?.button || folderButtons.get(state.selected)?.button;
+        if (button) button.focus();
+        else focusContent();
       } else if (!selectionChanged && episodeRows.has(activeEpisode)) {
         const selector = picker.active ? ".episode-check"
           : active.classList.contains("episode-actions") ? ".episode-actions" : ".episode-button";
@@ -743,15 +741,12 @@
     else focusContent();
   }
 
-  ui.addFolder.addEventListener("click", () => send("add"));
   ui.cancelStart.addEventListener("click", () => send("cancel-start"));
   byId("resume-downloads").addEventListener("click", () => send("resume-downloads"));
   byId("find-shortcut").addEventListener("click", focusSearch);
   const addToShelf = () => send("add-to-shelf");
+  ui.addToShelfHeader.addEventListener("click", addToShelf);
   byId("add-to-shelf").addEventListener("click", addToShelf);
-  for (const button of [byId("add-torrent"), ui.welcomeTorrent]) {
-    button.addEventListener("click", () => send("add-torrent"));
-  }
   ui.retryFolder.addEventListener("click", () => send("refresh"));
   ui.welcomeAction.addEventListener("click", () => {
     if (welcomeCommand) send(welcomeCommand);
@@ -893,8 +888,7 @@
       showWelcome("Нет связи с IINA", "Закройте окно Полки и откройте его снова.");
       return;
     }
-    ui.addFolder.disabled = false;
-    byId("add-torrent").disabled = false;
+    ui.addToShelfHeader.disabled = false;
     if (!send("ready")) showLoadError();
   }
 

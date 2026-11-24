@@ -62,8 +62,7 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
                                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                 backing: .buffered, defer: false)
   private var web: WKWebView!
-  private let add = NSToolbarItem(itemIdentifier: NSToolbarItem.Identifier("add-folder"))
-  private let torrent = NSToolbarItem(itemIdentifier: NSToolbarItem.Identifier("add-torrent"))
+  private let add = NSToolbarItem(itemIdentifier: NSToolbarItem.Identifier("add-to-shelf"))
   private var panel: NSOpenPanel?
 
   init(_ mail: Mailbox, _ parent: NSRunningApplication) {
@@ -117,23 +116,15 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
     present()
   }
 
-  func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, add.itemIdentifier, torrent.itemIdentifier] }
+  func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, add.itemIdentifier] }
   func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarAllowedItemIdentifiers(toolbar) }
   func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-    if id == torrent.itemIdentifier {
-      torrent.label = "Добавить торрент"
-      torrent.toolTip = "Добавить фильм или сериал из .torrent"
-      torrent.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: torrent.label)
-      torrent.target = self
-      torrent.action = #selector(chooseTorrent)
-      return torrent
-    }
     guard id == add.itemIdentifier else { return nil }
-    add.label = "Добавить папку"
+    add.label = "Добавить на полку"
     add.toolTip = add.label
-    add.image = NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: add.label)
+    add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: add.label)
     add.target = self
-    add.action = #selector(chooseFolder)
+    add.action = #selector(addToShelf)
     return add
   }
 
@@ -150,8 +141,6 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
     appMenu.addItem(withTitle: "Завершить IINA и Полку", action: #selector(quitPlayer), keyEquivalent: "q").target = self
     let files = submenu("Файл")
     files.addItem(withTitle: "Добавить на полку…", action: #selector(addToShelf), keyEquivalent: "o").target = self
-    files.addItem(withTitle: "Добавить папку…", action: #selector(chooseFolder), keyEquivalent: "").target = self
-    files.addItem(withTitle: "Добавить торрент…", action: #selector(chooseTorrent), keyEquivalent: "").target = self
     let edit = submenu("Правка")
     for (name, selector, key) in [("Отменить", "undo:", "z"), ("Вырезать", "cut:", "x"),
                                   ("Скопировать", "copy:", "c"), ("Вставить", "paste:", "v"),
@@ -168,35 +157,18 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
 
   @objc private func quitPlayer() { parent.terminate(); NSApp.terminate(nil) }
   @objc private func findVideo() { deliver("focus-search", [:]) }
-  @objc private func addToShelf() { choose(.collection) }
-  @objc private func chooseFolder() { choose(.folder) }
-  @objc private func chooseTorrent() { choose(.torrent) }
-  private func choose(_ mode: CollectionPicker.Mode) {
+  @objc private func addToShelf() {
     guard panel == nil else { return }
-    let chooser = CollectionPicker.makePanel(mode)
+    let chooser = CollectionPicker.makePanel()
     panel = chooser
     chooser.beginSheetModal(for: window) { [weak self, weak chooser] response in
       defer { self?.panel = nil }
       guard response == .OK else { return }
-      guard let selection = CollectionPicker.Selection(chooser?.url, mode: mode) else {
+      guard let selection = CollectionPicker.Selection(chooser?.url) else {
         self?.mail.send("collection-picker-error")
         return
       }
-      switch mode {
-      case .collection: self?.mail.send("collection-picked", ["path": selection.path, "kind": selection.kind])
-      case .folder: self?.mail.send("folder-picked", ["path": selection.path])
-      case .torrent: self?.mail.send("torrent-picked", ["path": selection.path])
-      }
-    }
-  }
-
-  private func showAddFolder(_ visible: Bool) {
-    guard let toolbar = window.toolbar else { return }
-    if let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == add.itemIdentifier }) {
-      if !visible { toolbar.removeItem(at: i) }
-    } else if visible {
-      let beforeTorrent = toolbar.items.firstIndex { $0.itemIdentifier == torrent.itemIdentifier }
-      toolbar.insertItem(withItemIdentifier: add.itemIdentifier, at: beforeTorrent ?? toolbar.items.count)
+      self?.mail.send("collection-picked", ["path": selection.path, "kind": selection.kind])
     }
   }
 
@@ -217,8 +189,6 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
     guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any], let name = body["name"] as? String else { return }
     if name == "add-to-shelf" { addToShelf() }
-    else if name == "add" { chooseFolder() }
-    else if name == "add-torrent" { chooseTorrent() }
     else { mail.send(name, body["data"] ?? [:]) }
   }
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -240,7 +210,6 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
       if let light = message["appearance"] as? String {
         window.appearance = NSAppearance(named: light == "light" ? .aqua : .darkAqua)
       }
-      if let hasFolders = message["hasFolders"] as? Bool { showAddFolder(hasFolders) }
       deliver(name, message["data"] ?? [:])
     default: break
     }

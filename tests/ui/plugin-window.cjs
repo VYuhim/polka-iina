@@ -4,9 +4,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
+const { replyFromShelfPicker } = require("../fixtures/shelf-picker.cjs");
 
 async function openPluginWindow(page, {
-  media = {}, chooseFolder, saved = {}, catalogs = {}, jobs = {}, nativeChrome = false, readAudio,
+  media = {}, collectionPick, saved = {}, catalogs = {}, jobs = {}, nativeChrome = false, readAudio,
   serveAudio, playbackBase, runProcess, dataRoot, audioGate, importCatalog, replyToEngine, player,
 }) {
   const root = path.resolve("Polka.iinaplugin");
@@ -21,6 +22,7 @@ async function openPluginWindow(page, {
   const mounted = Promise.withResolvers();
   const downloadsReady = Promise.withResolvers();
   const resolvePath = p => p.replace(/^@(data|tmp)\//, (_, dir) => `${dataRoot ?? ""}/${dir}/`);
+  if (dataRoot) fs.mkdirSync(path.join(dataRoot, "tmp"), { recursive: true });
   let mailbox;
   let windowProcess;
   let windowMessage = 0;
@@ -91,8 +93,9 @@ async function openPluginWindow(page, {
       },
     },
     utils: {
-      resolvePath, chooseFile: async () => chooseFolder,
+      resolvePath,
       async exec(binary, args, cwd, stdout) {
+        if (replyFromShelfPicker(binary, args, stdout, collectionPick)) return { status: 0 };
         if (runProcess && path.basename(binary) !== "ShelfWindow") {
           if (path.basename(binary) === "AudioTracks") observed.reads.push(args[0]);
           return runProcess(binary, args, stdout);
