@@ -90,6 +90,8 @@
   folderMenu.bindTrigger(ui.folderActions);
   const audioMenu = createCollectionAudioMenu(byId("collection-audio"), byId("audio-menu"), () => {
     if (collection) send("open-audio-menu", { collection: collection.path });
+  }, () => {
+    if (collection) send("audio-retry", { collection: collection.path });
   });
   let bridge;
   let state = null;

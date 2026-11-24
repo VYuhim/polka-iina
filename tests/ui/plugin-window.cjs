@@ -1,50 +1,87 @@
-// A Linux host for the public IINA plugin APIs. Both the global entry and the
-// fallback WebView run the shipped JS. Only IINA and its subprocesses are peers.
+// Host the shipped global entry and WebView without touching IINA's profile.
+// Model IINA's standalone window or the native window's stdout/mailbox protocol.
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
 
-async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalogs = {}, jobs = {} }) {
+async function openPluginWindow(page, {
+  media = {}, chooseFolder, saved = {}, catalogs = {}, jobs = {}, nativeChrome = false, readAudio,
+  serveAudio, playbackBase, runProcess, dataRoot,
+}) {
   const root = path.resolve("Polka.iinaplugin");
   const receivers = new Map(), menuItems = new Map(), timers = [];
   const prefs = new Map(Object.entries({ libraryVersion: 2, ...saved }).map(([k, v]) => [k, JSON.stringify(v)]));
   const files = new Map(Object.entries(catalogs).map(([k, v]) => [k, JSON.stringify(v)]));
-  const observed = { reads: [], engineCommands: [], players: [], prefs };
+  const observed = { reads: [], engineCommands: [], players: [], playerMessages: [], prefs, files };
   const mounted = Promise.withResolvers();
-  const resolvePath = p => p.replace(/^@data\//, "/data/").replace(/^@tmp\//, "/tmp/");
+  const resolvePath = p => p.replace(/^@(data|tmp)\//, (_, dir) => `${dataRoot ?? ""}/${dir}/`);
   let mailbox;
+  let windowProcess;
+  let windowMessage = 0;
+  let fallbackOpen = false;
+  function deliver(name, data) {
+    return page.evaluate(([n, d]) => window.deliver(n, d), [name, data]);
+  }
   const iina = {
     console,
     preferences: { get: k => prefs.get(k), set: (k, v) => prefs.set(k, v), sync() {} },
-    global: { onMessage() {}, createPlayerInstance(options) { observed.players.push(options); return 1; }, postMessage() {} },
+    global: {
+      onMessage() {},
+      createPlayerInstance(options) { observed.players.push(options); return 1; },
+      postMessage(id, name, data) { observed.playerMessages.push({ id, name, data }); },
+    },
     menu: { item: (name, action) => ({ name, action }), addItem: item => menuItems.set(item.name, item.action) },
     file: {
       list: dir => Object.keys(media).filter(p => path.dirname(p) === dir).map(p => ({ filename: path.basename(p), isDir: false })),
-      exists: p => files.has(resolvePath(p)) || Object.hasOwn(media, resolvePath(p)),
-      read: p => files.get(resolvePath(p)),
-      delete: p => files.delete(resolvePath(p)),
+      exists: p => files.has(resolvePath(p)) || Object.hasOwn(media, resolvePath(p)) ||
+        Boolean(dataRoot && fs.existsSync(resolvePath(p))),
+      read: p => files.get(resolvePath(p)) ?? (dataRoot && fs.readFileSync(resolvePath(p), "utf8")),
+      delete(p) {
+        const name = resolvePath(p);
+        if (!files.delete(name) && dataRoot) fs.rmSync(name, { force: true });
+      },
       write(p, contents) {
         const name = resolvePath(p);
-        if (name.startsWith(mailbox + "/in-")) {
-          observed.engineCommands.push(JSON.parse(contents));
-          files.set(name.replace("/in-", "/out-"), "{}");
-        } else files.set(name, contents);
+        if (windowProcess && name.startsWith(windowProcess.dir + "/in-")) {
+          const message = JSON.parse(contents);
+          if (message.kind === "message") deliver(message.name, message.data).catch(() => {});
+          else if (message.kind === "close") {
+            const process = windowProcess;
+            windowProcess = null;
+            process.stdout("closed\n");
+          }
+        } else if (name.startsWith(mailbox + "/in-")) {
+          const command = JSON.parse(contents);
+          observed.engineCommands.push(command);
+          files.set(name.replace("/in-", "/out-"), JSON.stringify(command.op === "open" ? { base: playbackBase } : {}));
+        } else if (dataRoot) fs.writeFileSync(name, contents);
+        else files.set(name, contents);
       },
     },
     utils: {
       resolvePath, chooseFile: async () => chooseFolder,
       async exec(binary, args, cwd, stdout) {
+        if (runProcess && path.basename(binary) !== "ShelfWindow") {
+          if (path.basename(binary) === "AudioTracks") observed.reads.push(args[0]);
+          return runProcess(binary, args, stdout);
+        }
         switch (path.basename(binary)) {
-          case "ShelfWindow": throw new Error("В этой копии доступно резервное окно");
+          case "ShelfWindow":
+            if (!nativeChrome) throw new Error("В этой копии доступно резервное окно");
+            windowProcess = { dir: args[0], stdout };
+            stdout("up\n");
+            mounted.resolve();
+            return new Promise(() => {});
           case "TorrentStream":
+            if (args[0] === "serve" && serveAudio) return serveAudio(args, stdout);
             if (args[0] !== "manage") throw new Error(`Неожиданная команда: ${args}`);
             mailbox = args[4];
             files.set(mailbox + "/state", JSON.stringify({ jobs }));
             return new Promise(() => {});
           case "AudioTracks": {
             observed.reads.push(args[0]);
-            const tracks = media[args[0]];
+            const tracks = readAudio ? await readAudio(args[0]) : media[args[0]];
             const line = JSON.stringify(tracks ? { tracks } : { error: "Файл недоступен" }) + "\n";
             stdout?.(line);
             return { status: tracks ? 0 : 1, stdout: line, stderr: "" };
@@ -54,11 +91,12 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
       },
     },
     standaloneWindow: {
-      loadFile() {}, setProperty() {}, setFrame() {}, open: () => mounted.resolve(), isOpen: () => true,
+      loadFile() {}, setProperty() {}, setFrame() {},
+      open() { fallbackOpen = true; mounted.resolve(); },
+      close() { fallbackOpen = false; },
+      isOpen: () => fallbackOpen,
       onMessage: (name, fn) => receivers.set(name, fn),
-      postMessage(name, data) {
-        return page.evaluate(([n, d]) => window.deliver(n, d), [name, data]);
-      },
+      postMessage: deliver,
     },
   };
   const timer = make => (fn, ms) => { const id = make(fn, ms); timers.push(id); return id; };
@@ -76,16 +114,26 @@ async function openPluginWindow(page, { media, chooseFolder, saved = {}, catalog
     return modules.get(filename).exports;
   }
 
-  await page.exposeFunction("sendToPlugin", (name, data) => receivers.get(name)?.(data));
-  await page.addInitScript(() => {
+  await page.exposeFunction("sendToPlugin", (name, data) => {
+    if (!nativeChrome) return receivers.get(name)?.(data);
+    const entry = `out-${++windowMessage}`;
+    files.set(`${windowProcess.dir}/${entry}`, JSON.stringify({ name, data }));
+    windowProcess.stdout(`${entry}\n`);
+  });
+  await page.addInitScript(nativeChrome => {
     const listeners = new Map();
     window.deliver = (name, data) => listeners.get(name)?.(data);
-    window.iina = { onMessage: (name, fn) => listeners.set(name, fn), postMessage: window.sendToPlugin };
-  });
+    window.iina = { nativeChrome, onMessage: (name, fn) => listeners.set(name, fn), postMessage: window.sendToPlugin };
+  }, nativeChrome);
   load(path.join(root, "global.js"));
-  menuItems.get("Открыть полку")();
+  observed.open = menuItems.get("Открыть полку");
+  observed.open();
   await mounted.promise;
   await page.goto(pathToFileURL(path.join(root, "ui/index.html")).href);
+  observed.reopen = async () => {
+    observed.open();
+    await page.reload();
+  };
   return observed;
 }
 

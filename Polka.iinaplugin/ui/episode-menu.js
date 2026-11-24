@@ -57,7 +57,8 @@ const createPopupMenu = (menu, onAction, { preferAbove = false, alignStart = fal
     const button = event.target.closest("[data-action]");
     if (!target || !button || button.disabled) return;
     const { context } = target;
-    close(true);
+    // A keep-open action, such as the audio-menu retry, leaves the menu in place.
+    if (!button.dataset.keepOpen) close(true);
     onAction(button.dataset.action, context);
   });
 

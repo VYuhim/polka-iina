@@ -1,7 +1,12 @@
-function createCollectionAudioMenu(button, menu, request) {
+function createCollectionAudioMenu(button, menu, request, onRetry) {
   const status = menu.querySelector(".audio-status");
   const items = menu.querySelector(".audio-items");
-  const popup = createPopupMenu(menu, () => {}, { fitBelow: true, onOpen: request });
+  const retry = menu.querySelector("[data-action='audio-retry']");
+  const popup = createPopupMenu(menu, (action) => {
+    if (action !== "audio-retry") return;
+    menu.focus({ preventScroll: true });
+    onRetry();
+  }, { fitBelow: true, onOpen: request });
   const languages = new Intl.DisplayNames("ru", { type: "language" });
   popup.bindTrigger(button);
 
@@ -20,6 +25,8 @@ function createCollectionAudioMenu(button, menu, request) {
     status.hidden = ready;
     const message = audio?.status === "error" ? "Не удалось получить список" : "Ищем озвучки…";
     if (status.textContent !== message) status.textContent = message;
+    retry.hidden = audio?.status !== "error";
+    if (!retry.hidden && document.activeElement === menu) retry.focus({ preventScroll: true });
     const labels = ready ? ["По умолчанию", ...audio.tracks.map(trackLabel)] : [];
     if (items.children.length === labels.length && labels.every((label, i) => items.children[i].textContent === label)) return;
     items.replaceChildren(...labels.map((label, index) => {
