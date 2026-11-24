@@ -43,6 +43,8 @@ async function openPlayer(folder, label, savedAudio) {
   const prefs = new Map([["folders", JSON.stringify([folder])]]);
   if (savedAudio) prefs.set("collectionAudio", JSON.stringify([[folder, savedAudio]]));
   const timers = [];
+  let interceptOpen;
+  let runningHook = false;
   function command(...args) {
     const reply = JSON.parse(execFileSync("python3", [join(__dirname, "ipc.py"), socket, JSON.stringify(args)]));
     if (reply.error === "success") return reply.data;
@@ -72,7 +74,13 @@ async function openPlayer(folder, label, savedAudio) {
     },
     event: events,
     core: {
-      open: path => command("loadfile", path, "replace"),
+      open(path) {
+        const open = () => command("loadfile", path, "replace");
+        const intercept = interceptOpen;
+        interceptOpen = null;
+        if (intercept) intercept(open);
+        else open();
+      },
       osd: text => { if (permissions.includes("show-osd")) events.emit("osd", text); },
       seekTo: at => command("seek", at, "absolute+exact"),
       window: { loaded: false },
@@ -83,9 +91,13 @@ async function openPlayer(folder, label, savedAudio) {
     },
     preferences: { get: key => prefs.get(key), set: (key, value) => prefs.set(key, value), sync() {} },
   };
-  // The player must not read the global audio store from a playback hook.
+  // mpv hooks only use data already delivered by the global bridge.
   loadPlugin("player.js", { ...iina, preferences: {
-    ...iina.preferences, get: key => key === "collectionAudio" ? undefined : prefs.get(key),
+    ...iina.preferences,
+    get(key) {
+      if (runningHook) throw new Error(`mpv hook read shared preference: ${key}`);
+      return key === "collectionAudio" ? undefined : prefs.get(key);
+    },
   } }, timers);
 
   const lines = createInterface({ input: ipc });
@@ -93,8 +105,12 @@ async function openPlayer(folder, label, savedAudio) {
     const message = JSON.parse(line);
     if (message.request_id === 1) events.emit("ready");
     if (message.event === "client-message" && message.args[0] === "iina-hook") {
+      runningHook = true;
       try { hooks.emit(message.args[1]); }
-      finally { command("script-message-to", "hooks", "continue"); }
+      finally {
+        runningHook = false;
+        command("script-message-to", "hooks", "continue");
+      }
     } else if (message.event === "file-loaded") {
       const path = get("path");
       events.emit("iina.file-loaded", path.startsWith("/") ? pathToFileURL(path).href : path);
@@ -102,6 +118,7 @@ async function openPlayer(folder, label, savedAudio) {
     } else if (message.event === "property-change") {
       events.emit(`mpv.${message.name}.changed`, message.data);
     } else if (message.event) {
+      if (message.event === "start-file") events.emit("iina.file-started");
       events.emit(`mpv.${message.event}`, message);
     }
   });
@@ -116,8 +133,13 @@ async function openPlayer(folder, label, savedAudio) {
   }
   return {
     command, get, sent, messages, events, load,
+    holdNextShelfOpen() {
+      const { promise, resolve } = Promise.withResolvers();
+      interceptOpen = resolve;
+      return promise;
+    },
     playFromShelf: path => load(() => messages.emit("shelf-play", {
-      collection: folder, path, audioSelection: savedAudio?.tracks[savedAudio.selectedIndex] ?? null,
+      collection: folder, generation: null, path, audioSelection: savedAudio?.tracks[savedAudio.selectedIndex] ?? null,
     })),
     startGlobal: api => loadPlugin("global.js", { ...iina, ...api, utils: { ...iina.utils, ...api.utils } }, timers),
     async close() {

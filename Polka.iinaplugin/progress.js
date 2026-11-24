@@ -3,6 +3,10 @@ const { pathKey, readPreference, watchedToEnd, writePreference } = require("./li
 function createProgressStore(preferences) {
   const saved = readPreference(preferences, "progress", {});
   let local = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  const savedResets = readPreference(preferences, "collectionProgressResets", {});
+  const collectionResets = new Map(savedResets && typeof savedResets === "object" && !Array.isArray(savedResets)
+    ? Object.entries(savedResets).filter(([, time]) => Number.isFinite(time) && time >= 0)
+    : []);
   let history = new Map();
 
   function commit(next) {
@@ -10,15 +14,36 @@ function createProgressStore(preferences) {
     local = next;
   }
 
-  function get(path) {
-    const key = pathKey(path);
+  function collectionResetAt(key) {
+    let resetAt = -Infinity;
+    for (let slash = key.lastIndexOf("/"); slash > 0; slash = key.lastIndexOf("/", slash - 1)) {
+      resetAt = Math.max(resetAt, collectionResets.get(key.slice(0, slash)) ?? -Infinity);
+    }
+    return resetAt;
+  }
+
+  function collectionGeneration(collection) {
+    return collectionResets.get(pathKey(collection)) ?? null;
+  }
+
+  function getByKey(key) {
     const entry = local[key];
-    return entry?.reset ? null : entry ?? history.get(key) ?? null;
+    if (entry?.reset) return null;
+    // IINA keeps its own resume data. After removal, only new playback reports
+    // on the Shelf (including Finder opens) should establish progress again.
+    return entry ?? (Number.isFinite(collectionResetAt(key)) ? null : history.get(key)) ?? null;
+  }
+
+  function get(path) {
+    return getByKey(pathKey(path));
   }
 
   function startPosition(path, fromStart) {
-    const entry = get(path);
-    return fromStart || entry?.watched || local[pathKey(path)]?.reset ? 0 : entry?.position ?? null;
+    const key = pathKey(path);
+    const entry = getByKey(key);
+    if (fromStart || entry?.watched || local[key]?.reset) return 0;
+    // Passing null would let IINA resume from its own watch-later data.
+    return entry?.position ?? (Number.isFinite(collectionResetAt(key)) ? 0 : null);
   }
 
   function importHistory(entries) {
@@ -31,8 +56,20 @@ function createProgressStore(preferences) {
     const key = pathKey(path);
     const previous = local[key];
     // A player opened before a manual edit must not overwrite it with its next tick.
-    if (previous?.openedAt > openedAt || previous?.editedAt >= openedAt) return;
+    if (openedAt <= collectionResetAt(key) || previous?.openedAt > openedAt || previous?.editedAt >= openedAt) return false;
+    if (previous?.openedAt === openedAt && previous.position === position &&
+        previous.duration === duration && previous.watched === (watched === true)) return false;
     commit({ ...local, [key]: { position, duration, openedAt, watched: watched === true } });
+    return true;
+  }
+
+  function removeCollection(collection) {
+    const key = pathKey(collection);
+    const prefix = `${key}/`;
+    // Include unavailable and unlisted files, not just the current episode rows.
+    commit(Object.fromEntries(Object.entries(local).filter(([path]) => !path.startsWith(prefix))));
+    collectionResets.set(key, Date.now());
+    writePreference(preferences, "collectionProgressResets", Object.fromEntries(collectionResets));
   }
 
   function edit(action, videos) {
@@ -76,7 +113,7 @@ function createProgressStore(preferences) {
     return count;
   }
 
-  return { get, startPosition, importHistory, recordPlayback, edit, undo };
+  return { get, startPosition, collectionGeneration, importHistory, recordPlayback, removeCollection, edit, undo };
 }
 
 module.exports = { createProgressStore };

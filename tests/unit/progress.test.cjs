@@ -47,3 +47,20 @@ test("отмена сброса восстанавливает локальны�
   assert.equal(store.startPosition(firstEpisode.path, false), 50);
   assert.equal(store.startPosition(secondEpisode.path, false), 37);
 });
+
+test("повреждённые настройки сброса не блокируют историю или новый сброс коллекции", () => {
+  const folder = "/Сезон";
+  for (const invalid of [null, 9, true, "bad", [100]]) {
+    const prefs = preferences();
+    prefs.set("collectionProgressResets", JSON.stringify(invalid));
+    const store = createProgressStore(prefs);
+    store.importHistory([firstEpisode]);
+    assert.equal(store.startPosition(firstEpisode.path, false), 20);
+
+    store.removeCollection(folder);
+    const reopened = createProgressStore(prefs);
+    reopened.importHistory([firstEpisode]);
+
+    assert.equal(reopened.startPosition(firstEpisode.path, false), 0);
+  }
+});
