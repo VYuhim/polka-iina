@@ -1,21 +1,5 @@
-const { resolve } = require("node:path");
-const { pathToFileURL } = require("node:url");
 const { expect, test } = require("@playwright/test");
-
-async function openShelf(page, state) {
-  await page.addInitScript(state => {
-    const receivers = new Map();
-    window.commands = [];
-    window.iina = {
-      onMessage: (name, receive) => receivers.set(name, receive),
-      postMessage(name, data) {
-        if (name === "ready") receivers.get("state")({ encoded: encodeURIComponent(JSON.stringify(state)) });
-        else window.commands.push({ name, data });
-      },
-    };
-  }, state);
-  await page.goto(pathToFileURL(resolve("Polka.iinaplugin/ui/index.html")).href);
-}
+const { openShelf } = require("./open-shelf.cjs");
 
 test("групповая отметка исключает ранее выбранную серию, скрытую поиском", async ({ page }) => {
   const folder = "/Полка/Сериал";

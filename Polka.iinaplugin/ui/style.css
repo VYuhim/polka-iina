@@ -208,6 +208,10 @@ button:disabled { cursor: default; }
 .workspace-scroll { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; }
 .content { padding: 16px var(--gutter); }
 .collection-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.collection-copy { flex: 1; }
+.audio-trigger { flex: none; max-width: 48%; min-height: 28px; margin-right: 14px; padding: 4px 9px; border-radius: 8px; font-size: 12px; font-weight: 400; }
+.audio-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audio-trigger .icon { width: 18px; height: 18px; color: var(--secondary); }
 .collection-kind { color: var(--quiet); margin-bottom: 4px; }
 .collection-title, .welcome h1 { font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: -.75px; }
 .collection-summary { margin-top: 6px; }
@@ -419,6 +423,13 @@ button:disabled { cursor: default; }
   border-radius: 10px;
 }
 .collection-menu { width: min(214px, calc(100vw - 16px)); padding-bottom: 8px; }
+.audio-menu { width: min(226px, calc(100vw - 16px)); padding-bottom: 12px; }
+.audio-menu .eyebrow { margin: 6px 7px 10px; }
+.audio-status { padding: 6px 7px; color: var(--secondary); }
+.audio-menu .episode-menu-item { min-height: 32px; gap: 10px; overflow-wrap: anywhere; }
+.audio-menu .episode-menu-item + .episode-menu-item { margin-top: 2px; }
+.audio-menu .episode-menu-item::before { content: ""; flex: none; width: 14px; height: 7px; }
+.audio-menu [aria-checked="true"]::before { border: solid var(--secondary); border-width: 0 0 2px 2px; transform: translateY(-2px) rotate(-45deg); }
 #folder-menu:has([data-action="clear-cache"][hidden]) { width: min(218px, calc(100vw - 16px)); }
 .episode-menu-item { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 5px 8px; border-radius: 5px; text-align: start; }
 .episode-menu-item:disabled { color: var(--quiet); opacity: .6; }
@@ -441,7 +452,7 @@ button:disabled { cursor: default; }
   .collection-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .content { padding-top: 17px; }
   .collection-header { align-items: flex-start; margin-bottom: 13px; }
-  .collection-copy { flex: 1; }
+  .audio-trigger { margin: 2px 0 0; }
   .compact-folders { display: inline-flex; align-items: center; gap: 4px; min-width: min(144px, 100%); max-width: 100%; min-height: 32px; padding: 4px 5px 4px 6px; border-radius: 8px; background: var(--control); font-size: 14px; font-weight: 500; line-height: 20px; letter-spacing: -.12px; }
   .chevron { width: 18px; color: var(--secondary); }
   .folder-actions { margin-top: 2px; }

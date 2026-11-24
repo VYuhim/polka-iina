@@ -88,6 +88,9 @@
     else if (action === "refresh") send("refresh");
   });
   folderMenu.bindTrigger(ui.folderActions);
+  const audioMenu = createCollectionAudioMenu(byId("collection-audio"), byId("audio-menu"), () => {
+    if (collection) send("open-audio-menu", { collection: collection.path });
+  });
   let bridge;
   let state = null;
   let collection = null;
@@ -604,6 +607,7 @@
     byId("folder-menu").querySelector("[data-action='clear-cache']").hidden = !collection?.torrent;
     const selectionChanged = oldPath !== collection?.path;
     if (selectionChanged) {
+      audioMenu.close(true);
       collectionMenu.close(true);
       folderMenu.close(true);
       episodeMenu.close(true);
@@ -625,6 +629,7 @@
       restoredSearchToken = search.token;
     }
     renderFolders(previous);
+    audioMenu.update(next.audio);
     renderWorkspace(selectionChanged || restoring ? null : previous);
     if (restoring && !ui.episodes.hidden) ui.search.focus({ preventScroll: true });
 
@@ -783,7 +788,7 @@
     if (picker.active) return;
     openEpisodeMenu(row, { fromTrigger: event.target.classList.contains("episode-actions") });
   });
-  ui.workspace.addEventListener("scroll", () => { episodeMenu.close(true); folderMenu.close(true); collectionMenu.close(true); });
+  ui.workspace.addEventListener("scroll", () => { episodeMenu.close(true); folderMenu.close(true); collectionMenu.close(true); audioMenu.close(true); });
   ui.continuePlay.addEventListener("click", () => play(state.continuation));
   ui.undoBatch.addEventListener("click", () => {
     if (noticeUndo) requestBatch("undo", { undoToken: noticeUndo.token });
@@ -825,6 +830,7 @@
   });
   function focusSearch() {
     if (removeTarget || ui.episodes.hidden) return;
+    audioMenu.close();
     folderMenu.close();
     collectionMenu.close();
     episodeMenu.close();
