@@ -1,9 +1,12 @@
 // IINA 1.5.1 standalone windows lack NSWindow.StyleMask.miniaturizable.
 // The bundled AppKit host owns only the window. All library and player state
 // still belongs to this plugin. Keep the stock window usable if the helper fails.
+const { createCollectionPicker } = require("./collection-picker.js");
+
 function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
   const { file, utils, standaloneWindow: fallback } = iina;
   const binary = `${sourcePath.slice(0, sourcePath.lastIndexOf("/"))}/ShelfWindow.app/Contents/MacOS/ShelfWindow`;
+  const picker = createCollectionPicker(sourcePath, onMain, () => fallback.isOpen(), onMessage);
   let session = null;
   let fallbackMounted = false;
   let fallbackReady = false;
@@ -14,16 +17,23 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
       fallback.loadFile("ui/index.html");
       fallback.setProperty({ title: "Медиатека", resizable: true });
       fallback.setFrame(840, 568, null, null);
-      for (const name of ["ready", "refresh", "add", "add-torrent", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
+      for (const name of ["ready", "refresh", "add", "add-torrent", "add-to-shelf", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
         // Native input already enters through queued stdout. The fallback must
         // share that order with player reports before it changes or reads state.
         fallback.onMessage(name, (data) => onMain(() => {
           if (name === "ready") fallbackReady = true;
-          onMessage(name, data);
+          if (name === "add-to-shelf") picker.open();
+          else onMessage(name, data);
         }));
       }
       fallbackMounted = true;
     }
+    openFallback();
+  }
+
+  function openFallback() {
+    // A manual close followed by a reopen can happen between visibility polls.
+    if (!fallback.isOpen()) picker.revoke();
     fallback.open();
     if (fallbackReady) onReady();
   }
@@ -87,8 +97,7 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
 
   function open() {
     if (fallbackMounted) {
-      fallback.open();
-      if (fallbackReady) onReady();
+      openFallback();
     } else if (session) {
       if (session.closing) session.again = true;
       else if (session.up) {
@@ -110,7 +119,10 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
     isReady() { return fallbackMounted ? fallbackReady && fallback.isOpen() : Boolean(session?.ready && !session.closing); },
     isOpen() { return fallbackMounted ? fallback.isOpen() : session !== null && !session.closing; },
     close() {
-      if (fallbackMounted) fallback.close();
+      if (fallbackMounted) {
+        picker.revoke();
+        fallback.close();
+      }
       else if (session && !session.closing) {
         session.closing = true;
         if (session.up) write(session, { kind: "close" });

@@ -659,6 +659,11 @@ function handleWindowMessage(name, data = {}) {
       break;
     case "add": addFolder().catch(() => notify("Не удалось добавить папку.")); break;
     case "folder-picked": addChosenFolder(data.path); break;
+    case "collection-picked":
+      if (data.kind === "folder") addChosenFolder(data.path);
+      else if (data.kind === "torrent") importTorrent(data.path);
+      break;
+    case "collection-picker-error": notify("Не удалось выбрать папку или торрент-файл."); break;
     case "add-torrent": chooseTorrent().catch(() => notify("Не удалось открыть выбор торрент-файла.")); break;
     case "torrent-picked": importTorrent(data.path); break;
     case "cancel-start": cancelStart(); break;

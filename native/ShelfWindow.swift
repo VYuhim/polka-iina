@@ -1,5 +1,4 @@
 import AppKit
-import UniformTypeIdentifiers
 import WebKit
 
 // IINA's exec API provides stdout, but not stdin. Atomic, numbered messages in a
@@ -150,8 +149,9 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
     let appMenu = submenu("Полка")
     appMenu.addItem(withTitle: "Завершить IINA и Полку", action: #selector(quitPlayer), keyEquivalent: "q").target = self
     let files = submenu("Файл")
-    files.addItem(withTitle: "Добавить торрент…", action: #selector(chooseTorrent), keyEquivalent: "o").target = self
+    files.addItem(withTitle: "Добавить на полку…", action: #selector(addToShelf), keyEquivalent: "o").target = self
     files.addItem(withTitle: "Добавить папку…", action: #selector(chooseFolder), keyEquivalent: "").target = self
+    files.addItem(withTitle: "Добавить торрент…", action: #selector(chooseTorrent), keyEquivalent: "").target = self
     let edit = submenu("Правка")
     for (name, selector, key) in [("Отменить", "undo:", "z"), ("Вырезать", "cut:", "x"),
                                   ("Скопировать", "copy:", "c"), ("Вставить", "paste:", "v"),
@@ -168,21 +168,25 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
 
   @objc private func quitPlayer() { parent.terminate(); NSApp.terminate(nil) }
   @objc private func findVideo() { deliver("focus-search", [:]) }
-  @objc private func chooseFolder() { choose(torrent: false) }
-  @objc private func chooseTorrent() { choose(torrent: true) }
-  private func choose(torrent: Bool) {
+  @objc private func addToShelf() { choose(.collection) }
+  @objc private func chooseFolder() { choose(.folder) }
+  @objc private func chooseTorrent() { choose(.torrent) }
+  private func choose(_ mode: CollectionPicker.Mode) {
     guard panel == nil else { return }
-    let chooser = NSOpenPanel()
-    chooser.canChooseDirectories = !torrent
-    chooser.canChooseFiles = torrent
-    if torrent, let type = UTType(filenameExtension: "torrent") { chooser.allowedContentTypes = [type] }
-    chooser.canCreateDirectories = false
-    chooser.prompt = "Добавить"
-    chooser.message = torrent ? "Выберите .torrent с фильмом или сериалом" : "Выберите папку с видео"
+    let chooser = CollectionPicker.makePanel(mode)
     panel = chooser
-    chooser.beginSheetModal(for: window) { [weak self] response in
-      self?.panel = nil
-      if response == .OK, let url = chooser.url { self?.mail.send(torrent ? "torrent-picked" : "folder-picked", ["path": url.path]) }
+    chooser.beginSheetModal(for: window) { [weak self, weak chooser] response in
+      defer { self?.panel = nil }
+      guard response == .OK else { return }
+      guard let selection = CollectionPicker.Selection(chooser?.url, mode: mode) else {
+        self?.mail.send("collection-picker-error")
+        return
+      }
+      switch mode {
+      case .collection: self?.mail.send("collection-picked", ["path": selection.path, "kind": selection.kind])
+      case .folder: self?.mail.send("folder-picked", ["path": selection.path])
+      case .torrent: self?.mail.send("torrent-picked", ["path": selection.path])
+      }
     }
   }
 
@@ -212,7 +216,8 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
 
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
     guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any], let name = body["name"] as? String else { return }
-    if name == "add" { chooseFolder() }
+    if name == "add-to-shelf" { addToShelf() }
+    else if name == "add" { chooseFolder() }
     else if name == "add-torrent" { chooseTorrent() }
     else { mail.send(name, body["data"] ?? [:]) }
   }
@@ -242,11 +247,16 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
   }
 }
 
-guard CommandLine.arguments.count == 2, let parent = NSRunningApplication(processIdentifier: getppid()),
-      parent.bundleIdentifier == "com.colliderli.iina" else { exit(1) }
-let mail = try Mailbox(URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true))
-let application = NSApplication.shared
-application.setActivationPolicy(.regular)
-let delegate = ShelfApp(mail, parent)
-application.delegate = delegate
-application.run()
+@main
+enum ShelfWindow {
+  static func main() throws {
+    guard CommandLine.arguments.count == 2, let parent = NSRunningApplication(processIdentifier: getppid()),
+          parent.bundleIdentifier == "com.colliderli.iina" else { exit(1) }
+    let mail = try Mailbox(URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true))
+    let application = NSApplication.shared
+    application.setActivationPolicy(.regular)
+    let delegate = ShelfApp(mail, parent)
+    application.delegate = delegate
+    withExtendedLifetime(delegate) { application.run() }
+  }
+}

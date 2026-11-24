@@ -747,7 +747,9 @@
   ui.cancelStart.addEventListener("click", () => send("cancel-start"));
   byId("resume-downloads").addEventListener("click", () => send("resume-downloads"));
   byId("find-shortcut").addEventListener("click", focusSearch);
-  for (const button of [byId("add-torrent"), byId("torrent-shortcut"), ui.welcomeTorrent]) {
+  const addToShelf = () => send("add-to-shelf");
+  byId("add-to-shelf").addEventListener("click", addToShelf);
+  for (const button of [byId("add-torrent"), ui.welcomeTorrent]) {
     button.addEventListener("click", () => send("add-torrent"));
   }
   ui.retryFolder.addEventListener("click", () => send("refresh"));
@@ -850,7 +852,7 @@
   document.addEventListener("keydown", (event) => {
     if (!removeTarget && bridge && !bridge.nativeChrome && event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.code === "KeyO") {
       event.preventDefault();
-      send("add-torrent");
+      if (!event.repeat && !event.isComposing) addToShelf();
       return;
     }
     if (!removeTarget && !ui.episodes.hidden && !event.isComposing && !event.altKey && !event.shiftKey
