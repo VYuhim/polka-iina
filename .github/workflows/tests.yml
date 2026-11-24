@@ -29,6 +29,10 @@ jobs:
           if-no-files-found: ignore
   iina:
     if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [resume, audio-native, audio-fallback]
     runs-on: macos-15
     timeout-minutes: 35
     steps:
@@ -46,6 +50,6 @@ jobs:
           ditto image/IINA.app /Applications/IINA.app
           hdiutil detach "$PWD/image"
           command -v ffmpeg || brew install ffmpeg
-      - run: sh tests/iina/guest.sh
+      - run: sh tests/iina/guest.sh "${{ matrix.scenario }}"
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}

@@ -5,6 +5,7 @@ const {
 } = require("./library.js");
 const { createProgressStore } = require("./progress.js");
 const { createMainQueue } = require("./main-queue.js");
+const { createAudioReader } = require("./audio-reader.js");
 const { makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
 // The host's module loader resolves the installed (or development-linked)
 // bundle; relative paths in utils.exec are not relative to the plugin.
@@ -12,6 +13,8 @@ const { path: windowModulePath, module: { createShelfWindow } } = __require__(".
 const onMain = createMainQueue();
 const shelf = createShelfWindow(handleWindowMessage, refresh, windowModulePath, onMain);
 const engine = makeTorrentEngine(windowModulePath, utils, file, onMain);
+const readAudioTracks = createAudioReader(windowModulePath, utils, onMain);
+const collectionAudio = new Map();
 
 let folders = readFolders(preferences);
 const torrents = readTorrents(preferences, file);
@@ -112,6 +115,7 @@ function sendState(batchResult) {
     collections: Array.from(collectionOrder, (path) => torrents.has(path)
       ? { path, name: torrents.get(path).name, torrent: true } : { path, name: folderName(path) }),
     selected,
+    audio: collectionAudio.get(selected),
     startup: startupView(),
     playing: playing?.path,
     diskPaused: engine.downloads.state.paused,
@@ -154,6 +158,28 @@ function refresh() {
 function notify(text) {
   if (shelf.isReady()) shelf.postMessage("notice", { encoded: encodeURIComponent(text) });
   else pendingNotice = text;
+}
+
+async function openAudioMenu(key) {
+  if (key !== selected || !collectionOrder.has(key)) return;
+  const previous = collectionAudio.get(key);
+  if (previous && previous.status !== "error") { sendState(); return; }
+  const pending = { status: "loading" };
+  collectionAudio.set(key, pending);
+  sendState();
+  let result;
+  try {
+    const item = torrents.get(key);
+    const path = item ? await engine.downloads.firstCompletedPath(item) : listing.videos[0]?.path;
+    if (!path) throw new Error("Нет доступной серии на диске.");
+    result = { status: "ready", tracks: await readAudioTracks(path) };
+  } catch (error) {
+    iina.console.warn(`Не удалось прочитать озвучки: ${error}`);
+    result = { status: "error" };
+  }
+  if (collectionAudio.get(key) !== pending) return;
+  collectionAudio.set(key, result);
+  if (selected === key && shelf.isReady()) sendState();
 }
 
 function saveTorrents() {
@@ -234,6 +260,7 @@ async function removeFolder(path) {
     writePreference(preferences, "folders", folders);
   }
   collectionOrder.delete(path);
+  collectionAudio.delete(path);
   saveOrder();
   const keys = [...collectionOrder];
   if (selected === path) selectFolder(keys[Math.min(index, keys.length - 1)] ?? null);
@@ -455,6 +482,7 @@ function handleWindowMessage(name, data = {}) {
       break;
     case "remove": removeFolder(data.path).catch((e) => notify(`Не удалось удалить загрузки: ${e.message}`)); break;
     case "episode-action": episodeAction(data); break;
+    case "open-audio-menu": openAudioMenu(data.collection); break;
     case "batch-action": batchAction(data); break;
   }
 }

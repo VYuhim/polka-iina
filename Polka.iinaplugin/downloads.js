@@ -54,15 +54,29 @@ function createDownloads(binary, metadata, formats, utils, file, onMain) {
     const s = start();
     return new Promise((resolve, reject) => s.pending.set(s.next++, { command: { op, ...data }, resolve, reject }));
   }
+  function completedPath(job) {
+    if (job?.state !== "complete") return null;
+    const path = `${root}/${job.hash}/${job.index}/video/${job.name}`;
+    return file.exists(path) ? utils.resolvePath(path) : null;
+  }
   return {
     init(onChange, onError) { receive = onChange; failed = onError; start(); },
     command,
     get state() { return snapshot; },
+    async firstCompletedPath(item) {
+      // A click can arrive before the manager has published its first snapshot.
+      // refresh checks disk files; unlike open/enqueue, it never starts a transfer.
+      await command("refresh", { hash: item.hash });
+      for (const video of item.videos) {
+        const path = completedPath(snapshot.jobs[video.path]);
+        if (path) return path;
+      }
+      return null;
+    },
     reveal(job) {
-      if (job?.state !== "complete") return false;
-      const p = `${root}/${job.hash}/${job.index}/video/${job.name}`;
-      if (!file.exists(p)) return false;
-      file.showInFinder(utils.resolvePath(p)); return true;
+      const path = completedPath(job);
+      if (!path) return false;
+      file.showInFinder(path); return true;
     },
     start(item, index, status, fail) {
       const id = uid();
