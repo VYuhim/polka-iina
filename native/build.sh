@@ -5,6 +5,7 @@ contents="../Polka.iinaplugin/ShelfWindow.app/Contents"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/shelf-build.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$contents/MacOS" "$contents/Resources"
+sh build-audio.sh
 go=${GO:-go}
 export MACOSX_DEPLOYMENT_TARGET=12.0 CGO_ENABLED=1 GOWORK=off
 for arch in arm64 x86_64; do

@@ -1,0 +1,60 @@
+const { expect, test } = require("@playwright/test");
+const { openShelf } = require("./open-shelf.cjs");
+
+test("до запуска серии кнопка в шапке открывает список озвучек текущей коллекции", async ({ page }) => {
+  const selected = "/Полка/Северный маршрут";
+  const state = {
+    selected, collections: [{ path: "/Кино", name: "Кино" }, { path: selected, name: "Северный маршрут" }],
+    episodes: [{ id: "1.mkv", title: "Маяк", section: "" }], continuation: 0,
+  };
+  await page.setViewportSize({ width: 840, height: 568 });
+  await openShelf(page, state);
+  const button = page.getByRole("button", { name: "Озвучка: по умолчанию", exact: true });
+  const actions = page.getByRole("button", { name: "Действия с коллекцией", exact: true });
+  const menu = page.getByRole("menu", { name: /озвучка коллекции/i });
+  await expect(button).toBeVisible();
+  await expect(menu).toBeHidden();
+  const anchor = await button.boundingBox();
+  expect(anchor.x + anchor.width).toBeLessThanOrEqual((await actions.boundingBox()).x);
+  expect(await page.evaluate(() => window.commands)).toEqual([]);
+
+  await button.click();
+  await expect(menu.getByText("Ищем озвучки…")).toBeVisible();
+  expect(await page.evaluate(() => window.commands)).toEqual([{ name: "open-audio-menu", data: { collection: selected } }]);
+  await page.evaluate(next => window.deliverState(next), {
+    ...state, audio: { status: "ready", tracks: [
+      { title: "LostFilm", lang: "rus" }, { title: "Кубик в Кубе", lang: "rus" }, { title: "Оригинал", lang: "eng" },
+    ] },
+  });
+  await expect(menu.getByRole("menuitemradio")).toHaveText(["По умолчанию", "LostFilm", "Кубик в Кубе", "Оригинал"]);
+  await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText(["По умолчанию"]);
+  expect((await menu.boundingBox()).y).toBeGreaterThanOrEqual(anchor.y + anchor.height);
+  await expect(button).toBeVisible();
+});
+
+test("встроенная озвучка без названия подписана своим местом в серии и языком", async ({ page }) => {
+  await openShelf(page, {
+    selected: "/Видео/Маяк", collections: [{ path: "/Видео/Маяк", name: "Маяк" }],
+    episodes: [{ id: "1.mkv", title: "Маяк", section: "" }], continuation: 0,
+    audio: { status: "ready", tracks: [{ title: "Оригинал", lang: "eng" }, { title: "", lang: "rus" }] },
+  });
+  await page.getByRole("button", { name: "Озвучка: по умолчанию" }).click();
+  await expect(page.getByRole("menuitemradio", { name: "Озвучка №2 · Русский" })).toBeVisible();
+});
+
+test("длинный список, пришедший после открытия меню, прокручивается под кнопкой до последней озвучки", async ({ page }) => {
+  const state = { selected: "/Видео/Маяк", collections: [{ path: "/Видео/Маяк", name: "Маяк" }],
+    episodes: [{ id: "1.mkv", title: "Маяк", section: "" }], continuation: 0 };
+  await page.setViewportSize({ width: 840, height: 568 });
+  await openShelf(page, state);
+  const button = page.getByRole("button", { name: "Озвучка: по умолчанию" });
+  await button.click();
+  const tracks = Array.from({ length: 20 }, (_, i) => ({ title: `Студия ${i + 1}`, lang: "rus" }));
+  await page.evaluate(next => window.deliverState(next), { ...state, audio: { status: "ready", tracks } });
+  const menu = page.getByRole("menu", { name: /озвучка коллекции/i });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const last = menu.getByRole("menuitemradio", { name: "Студия 20" });
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(button).toBeInViewport({ ratio: 1 });
+});

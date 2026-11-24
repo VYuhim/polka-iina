@@ -7,6 +7,7 @@
   <title>Полка</title>
   <link rel="stylesheet" href="style.css">
   <script src="episode-menu.js" defer></script>
+  <script src="collection-audio.js" defer></script>
   <script src="episode-selection.js" defer></script>
   <script src="window.js" defer></script>
 </head>
@@ -22,6 +23,9 @@
     </symbol>
     <symbol id="icon-chevron" viewBox="0 0 20 20">
       <path d="m5.5 8 4.5 4.5L14.5 8"/>
+    </symbol>
+    <symbol id="icon-speaker" viewBox="0 0 24 24">
+      <path d="M3 9h4l6-5v16l-6-5H3zM16 8a5 5 0 0 1 0 8m3-11a9 9 0 0 1 0 14"/>
     </symbol>
     <symbol id="icon-warning" viewBox="0 0 20 20">
       <path d="m10 2 8 15H2ZM10 7v4m0 3h.01"/>
@@ -129,6 +133,12 @@
               </button>
               <p class="collection-summary"><span class="compact-source" id="compact-source" hidden>Торрент · </span><span id="collection-summary"></span></p>
             </div>
+            <button class="button audio-trigger" id="collection-audio" type="button" aria-haspopup="menu"
+                    aria-expanded="false" aria-controls="audio-menu">
+              <svg class="icon" aria-hidden="true"><use href="#icon-speaker"></use></svg>
+              <span>Озвучка: по умолчанию</span>
+              <svg class="icon" aria-hidden="true"><use href="#icon-chevron"></use></svg>
+            </button>
             <button class="icon-button folder-actions" id="folder-actions" type="button" aria-label="Действия с коллекцией" title="Действия с коллекцией"
                     aria-haspopup="menu" aria-expanded="false" aria-controls="folder-menu">
               <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-more"></use></svg>
@@ -223,6 +233,11 @@
     </div>
 
     <ul class="episode-menu collection-menu" id="collection-menu" role="menu" aria-label="Выбрать коллекцию" hidden></ul>
+    <div class="episode-menu audio-menu" id="audio-menu" role="menu" aria-labelledby="audio-heading" tabindex="-1" hidden>
+      <p class="eyebrow" id="audio-heading">Озвучка коллекции</p>
+      <p class="audio-status" role="status">Ищем озвучки…</p>
+      <div class="audio-items" role="none"></div>
+    </div>
     <div class="episode-menu" id="folder-menu" role="menu" aria-label="Действия с коллекцией" hidden>
       <button class="episode-menu-item" type="button" role="menuitem" tabindex="-1" data-action="clear-cache" hidden>
         <svg class="icon" aria-hidden="true"><use href="#icon-remove"></use></svg>

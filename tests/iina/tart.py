@@ -1,4 +1,5 @@
 """Run guest.sh in a private macOS VM. All deadlines are enforced on the host."""
+import argparse
 import os
 import signal
 import subprocess
@@ -46,7 +47,7 @@ def cleanup(vm, runner):
     tart("delete", vm, timeout=60, check=True)
 
 
-def run(image):
+def run(image, scenario):
     vm = f"polka-{uuid.uuid4()}"
     print(f"Tart VM: {vm}", flush=True)
     runner = None
@@ -56,7 +57,7 @@ def run(image):
         runner = subprocess.Popen(["tart", "run", "--no-graphics", f"--dir=src:{Path.cwd()}:ro", vm])
         wait_for_guest(vm, runner)
         tart("exec", vm, "/bin/zsh", "-lc",
-             f'cd "{GUEST_ROOT}" && POLKA_TART_GUEST=1 sh tests/iina/guest.sh',
+             f'cd "{GUEST_ROOT}" && POLKA_TART_GUEST=1 sh tests/iina/guest.sh {scenario}',
              timeout=TEST_SECONDS, check=True)
     finally:
         original_error = sys.exc_info()[1]
@@ -73,11 +74,14 @@ def interrupt(signum, frame):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scenario", choices=["resume", "audio-native", "audio-fallback"], nargs="?", default="resume")
+    scenario = parser.parse_args().scenario
     image = os.environ.get("POLKA_VM_IMAGE")
     if not image:
         sys.exit("Укажите имя подготовленного образа в POLKA_VM_IMAGE (см. README)")
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        run(image)
+        run(image, scenario)
     except (subprocess.SubprocessError, OSError, RuntimeError) as error:
         sys.exit(str(error))

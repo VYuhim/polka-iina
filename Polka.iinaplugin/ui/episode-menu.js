@@ -1,4 +1,4 @@
-const createPopupMenu = (menu, onAction, { preferAbove = false, alignStart = false } = {}) => {
+const createPopupMenu = (menu, onAction, { preferAbove = false, alignStart = false, fitBelow = false, onOpen } = {}) => {
   let target = null;
 
   function close(restoreFocus = false) {
@@ -12,11 +12,12 @@ const createPopupMenu = (menu, onAction, { preferAbove = false, alignStart = fal
 
   function position(anchor, point) {
     const margin = 8;
-    const gap = point ? 0 : 4;
+    const gap = point ? 0 : fitBelow ? 8 : 4;
     const rect = anchor.getBoundingClientRect();
+    const below = (point?.y ?? rect.bottom) + gap;
+    if (fitBelow) menu.style.maxHeight = `${Math.max(0, Math.floor(window.innerHeight - margin - below))}px`;
     const { offsetWidth: width, offsetHeight: height } = menu;
     const x = point?.x ?? (alignStart ? rect.left : rect.right - width);
-    const below = (point?.y ?? rect.bottom) + gap;
     const above = (point?.y ?? rect.top) - gap - height;
     const fitsBelow = below + height <= window.innerHeight - margin;
     const y = fitsBelow && (!preferAbove || above < margin) ? below : above;
@@ -49,6 +50,7 @@ const createPopupMenu = (menu, onAction, { preferAbove = false, alignStart = fal
     position(anchor, point);
     const items = available();
     (items.find((item) => item.getAttribute("aria-checked") === "true") ?? items[0] ?? menu).focus();
+    onOpen?.();
   }
 
   menu.addEventListener("click", (event) => {
