@@ -1,6 +1,6 @@
 const { execFile, execFileSync } = require("node:child_process");
 const { once } = require("node:events");
-const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -124,6 +124,86 @@ test("при автопереходе в папке звучит первая о
   expect(player.get("current-tracks/audio/title")).toBe("Оригинал");
 });
 
+async function removeAndReadd(page) {
+  await page.getByRole("button", { name: "Действия с коллекцией" }).click();
+  await page.getByRole("menuitem", { name: "Убрать с Полки…" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Убрать папку" }).click();
+  await expect(page.getByRole("button", { name: "Действия с коллекцией" })).toBeHidden();
+  await page.getByRole("button", { name: "Добавить папку", exact: true }).click();
+}
+
+test("сброшенная папка начинает первую серию и автопереход с начала, несмотря на watch-later", async ({ page, folder, player }) => {
+  const first = episode(folder, "1.mkv", "LostFilm", "Оригинал", "24");
+  const next = episode(folder, "2.mkv", "Оригинал", "Дубляж", "24");
+  const shelf = await connectShelf(page, player, { chooseFolder: folder });
+  const watchLaterDir = join(folder, "watch-later");
+  const watchLater = () => Object.fromEntries(readdirSync(watchLaterDir).map(name =>
+    [name, readFileSync(join(watchLaterDir, name), "utf8")]));
+  for (const [file, position] of [[first, 10], [next, 12]]) {
+    const open = () => player.command("loadfile", file, "replace");
+    await player.load(open);
+    player.command("seek", position, "absolute+exact");
+    await expect.poll(() => player.get("time-pos")).toBeCloseTo(position, 1);
+    player.command("write-watch-later-config");
+    await player.load(open);
+    await expect.poll(() => player.get("time-pos")).toBeCloseTo(position, 1);
+    player.command("write-watch-later-config"); // mpv consumes the entry when it resumes.
+  }
+  player.command("stop");
+  const oldPositions = watchLater();
+  expect(Object.values(oldPositions)).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^start=10/m), expect.stringMatching(/^start=12/m),
+  ]));
+  await shelf.open();
+  await removeAndReadd(page);
+  const row = page.getByRole("button", { name: /^Воспроизвести: 1 / });
+  await expect(row).toHaveAccessibleName(/Не начато/);
+  expect(watchLater()).toEqual(oldPositions);
+
+  expect(await player.load(() => row.click())).toBe(first);
+  await expect.poll(() => player.get("time-pos")).toBeCloseTo(0, 1);
+  expect(player.get("resume-playback")).toBe(false);
+  player.command("loadfile", next, "append");
+  player.command("seek", 23.4, "absolute+exact");
+  await expect.poll(() => player.get("time-pos")).toBeCloseTo(23.4, 1);
+  expect(await player.load(() => player.command("set_property", "pause", false))).toBe(next);
+  player.command("set_property", "pause", true);
+
+  await expect.poll(() => player.get("time-pos")).toBeLessThan(1);
+  expect(player.get("resume-playback")).toBe(false);
+
+  await player.load(() => player.command("loadfile", next, "replace"));
+  expect(player.get("resume-playback")).toBe(true);
+});
+
+test("задержанный запуск после удаления и повторного добавления не возвращает прежний таймкод", async ({ page, folder, player }) => {
+  const file = episode(folder, "Маяк.mkv");
+  const shelf = await connectShelf(page, player, { chooseFolder: folder });
+  const row = page.getByRole("button", { name: /^Воспроизвести: Маяк/ });
+  await shelf.open();
+  await player.load(() => player.command("loadfile", file, "replace"));
+  player.command("seek", 10, "absolute+exact");
+  await expect.poll(() => player.get("time-pos")).toBeCloseTo(10, 1);
+  player.events.emit("iina.window-will-close");
+  player.command("stop");
+  await expect(row).toHaveAccessibleName(/На отметке 00:10/);
+  const delayed = player.holdNextShelfOpen();
+  await row.click();
+  const resume = await delayed;
+  await shelf.open();
+  await removeAndReadd(page);
+  await expect(row).toHaveAccessibleName(/Не начато/);
+
+  expect(await player.load(resume)).toBe(file);
+  await expect.poll(() => player.get("time-pos")).toBeCloseTo(0, 1);
+  player.command("seek", 5, "absolute+exact");
+  await expect.poll(() => player.get("time-pos")).toBeCloseTo(5, 1);
+  player.events.emit("iina.window-will-close");
+  player.command("stop");
+  await shelf.open();
+  await expect(row).toHaveAccessibleName(/Не начато/);
+});
+
 test("внешнее открытие того же файла в том же плеере сохраняет обычную озвучку", async ({ folder, player }) => {
   const file = episode(folder, "2.mkv");
   const external = () => player.command("loadfile", file, "replace");
@@ -169,16 +249,19 @@ test("автопереход плейлиста торрента включае�
 
 test.describe("обычный плеер IINA", () => {
   test.use({ label: null });
-  test("после внешнего просмотра таймкод серии виден в строке на Полке", async ({ page, folder, player }) => {
+  test("закрытие внешнего просмотра обновляет таймкод в уже открытой Полке", async ({ page, folder, player }) => {
     const file = episode(folder, "Маяк.mkv");
     const shelf = await connectShelf(page, player);
+    await shelf.open();
+    const episodeRow = page.getByRole("button", { name: /^Воспроизвести: Маяк/ });
+    await expect(episodeRow).toHaveAccessibleName(/Не начато/);
     await player.load(() => player.command("loadfile", file, "replace"));
     player.command("seek", 17.2, "absolute+exact");
     await expect.poll(() => player.get("time-pos")).toBeCloseTo(17.2);
+    await expect(episodeRow).toHaveAccessibleName(/Не начато/);
     player.events.emit("iina.window-will-close");
     player.command("stop");
-    await shelf.open();
-    const episodeRow = page.getByRole("button", { name: /Маяк/ }).filter({ hasText: "Маяк" });
+
     await expect(episodeRow.getByText("00:17", { exact: true })).toBeVisible();
   });
 });

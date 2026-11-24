@@ -3,7 +3,7 @@ const { resolve } = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 // Run the global entry with IINA's fallback window hosted in WebKit.
-async function connectShelf(page, player, { runAudioReader } = {}) {
+async function connectShelf(page, player, { runAudioReader, chooseFolder } = {}) {
   const menu = new Map(), incoming = new EventEmitter(), opened = new EventEmitter();
   let url, visible = false;
   await page.exposeFunction("postToPlugin", (name, data) => incoming.emit(name, data));
@@ -23,6 +23,7 @@ async function connectShelf(page, player, { runAudioReader } = {}) {
     },
     menu: { item: (name, fn) => ({ name, fn }), addItem: ({ name, fn }) => menu.set(name, fn) },
     utils: {
+      chooseFile: async () => chooseFolder,
       exec(binary, args, cwd, stdout) {
         if (binary.endsWith("/ShelfWindow")) return Promise.reject(new Error("Linux"));
         if (binary.endsWith("/AudioTracks") && runAudioReader) return runAudioReader(args[0], stdout);

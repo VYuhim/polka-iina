@@ -40,6 +40,7 @@ async function openPlayer(folder, label) {
   const hooks = new EventEmitter();
   const prefs = new Map([["folders", JSON.stringify([folder])]]);
   const timers = [];
+  let interceptOpen;
   function command(...args) {
     const reply = JSON.parse(execFileSync("python3", [join(__dirname, "ipc.py"), socket, JSON.stringify(args)]));
     if (reply.error === "success") return reply.data;
@@ -69,7 +70,13 @@ async function openPlayer(folder, label) {
     },
     event: events,
     core: {
-      open: path => command("loadfile", path, "replace"),
+      open(path) {
+        const open = () => command("loadfile", path, "replace");
+        const intercept = interceptOpen;
+        interceptOpen = null;
+        if (intercept) intercept(open);
+        else open();
+      },
       seekTo: at => command("seek", at, "absolute+exact"),
       window: { loaded: false },
     },
@@ -93,6 +100,7 @@ async function openPlayer(folder, label) {
       events.emit("iina.file-loaded", path.startsWith("/") ? pathToFileURL(path).href : path);
       events.emit("loaded", path);
     } else if (message.event) {
+      if (message.event === "start-file") events.emit("iina.file-started");
       events.emit(`mpv.${message.event}`, message);
     }
   });
@@ -107,6 +115,11 @@ async function openPlayer(folder, label) {
   }
   return {
     command, get, sent, messages, events, load,
+    holdNextShelfOpen() {
+      const { promise, resolve } = Promise.withResolvers();
+      interceptOpen = resolve;
+      return promise;
+    },
     playFromShelf: path => load(() => messages.emit("shelf-play", { collection: folder, path })),
     startGlobal: api => loadPlugin("global.js", { ...iina, ...api, utils: { ...iina.utils, ...api.utils } }, timers),
     async close() {
