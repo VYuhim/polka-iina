@@ -6,7 +6,7 @@ const { createProgressStore } = require("./progress.js");
 let current = null;
 let pending = null;
 let queue = null;
-let returnCollection = null;
+let shelfCollection = null;
 let lastSent = null;
 let timerStarted = false;
 let openingView = null;
@@ -50,6 +50,18 @@ function libraryHistory() {
   });
 }
 
+function selectFirstEmbeddedAudio() {
+  const first = mpv.getNative("track-list")?.find(track => track.type === "audio" && !track.external);
+  if (!first) return;
+  // IINA saves watch-later on close. Keep the timecode, but don't export the
+  // automatic track choice into the next external open of this file.
+  const options = mpv.getNative("watch-later-options");
+  if (Array.isArray(options) && options.includes("aid")) {
+    mpv.set("file-local-options/watch-later-options", options.filter(option => option !== "aid").join(","));
+  }
+  mpv.set("file-local-options/aid", String(first.id));
+}
+
 if (players.getLabel() === null) {
   players.onMessage("shelf-context-request", ({ withHistory }) => {
     const context = { theme: core.getTheme().appearance };
@@ -83,7 +95,7 @@ if (players.getLabel() === PLAYER_LABEL) {
     save({ force: true });
     current = pending = null;
     queue = { session, item, first: { path }, stage: "surface", needsPlaylist: true };
-    returnCollection = item.key;
+    shelfCollection = item.key;
     openingView.present({ session, path, title, text });
   });
   players.onMessage("shelf-opening-status", ({ session, text, fragment, fraction }) => {
@@ -149,7 +161,7 @@ if (players.getLabel() === PLAYER_LABEL) {
     openingView.clear();
     queue = null;
     pending = null;
-    returnCollection = null;
+    shelfCollection = null;
     core.stop();
   });
   players.onMessage("shelf-play", ({ collection, path, position } = {}) => {
@@ -191,6 +203,20 @@ if (players.getLabel() === PLAYER_LABEL) {
     if (Number.isFinite(position) && position > 0) mpv.set("file-local-options/start", position.toFixed(3));
     pending = { collection: active.item.key, path, online: true, position: position ?? 0 };
   });
+  let shelfEntryId = null;
+  mpv.addHook("on_preloaded", 5, () => {
+    if (queue?.stage === "surface") return;
+    const media = mpv.getString("path");
+    const path = fileURLPath(media) ?? media;
+    const requested = path && pending && pathKey(path) === pathKey(pending.path);
+    const playlist = mpv.getNative("playlist") ?? [];
+    // Opening even the same file from Finder replaces the playlist with new entry IDs.
+    if (requested) shelfCollection = pending.collection;
+    else if (!shelfCollection || !isInLibrary(path, [shelfCollection]) || shelfEntryId === null ||
+             !playlist.some(entry => entry.id === shelfEntryId)) shelfCollection = null;
+    shelfEntryId = shelfCollection ? playlist.find(entry => entry.playing)?.id ?? null : null;
+    if (shelfCollection) selectFirstEmbeddedAudio();
+  });
   mpv.addHook("on_load_fail", 5, () => {
     if (queue && (pending?.online || queue.stage === "surface") && queue.item.byPath.has(mpv.getString("path"))) {
       const session = queue.session;
@@ -212,11 +238,6 @@ event.on("iina.file-loaded", (url) => {
   const path = online ? media : fileURLPath(url);
   const request = path && pending && pathKey(path) === pathKey(pending.path) ? pending : null;
   pending = null;
-  if (request) {
-    returnCollection = request.collection;
-  } else if (returnCollection && !isInLibrary(path, [returnCollection])) {
-    returnCollection = null;
-  }
   if (!online && !isInLibrary(path, readFolders(preferences))) return;
   if (online && queue.needsPlaylist) {
     queue.needsPlaylist = false;
@@ -254,12 +275,12 @@ event.on("iina.file-loaded", (url) => {
 event.on("mpv.playback-restart", () => save({ force: true }));
 event.on("iina.window-will-close", () => {
   save({ force: true });
-  const collection = pending?.collection ?? returnCollection;
+  const collection = pending?.collection ?? shelfCollection;
   const session = queue?.session;
   openingView?.clear();
   queue = null;
   pending = null;
-  returnCollection = null;
+  shelfCollection = null;
   if (collection || session) players.postMessage("shelf-playback-closed", { collection, session });
 });
 event.on("mpv.end-file", () => {
@@ -272,5 +293,5 @@ event.on("mpv.shutdown", () => {
   current = null;
   pending = null;
   queue = null;
-  returnCollection = null;
+  shelfCollection = null;
 });
