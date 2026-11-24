@@ -15,10 +15,12 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
       fallback.setProperty({ title: "Медиатека", resizable: true });
       fallback.setFrame(840, 568, null, null);
       for (const name of ["ready", "refresh", "add", "add-torrent", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
-        fallback.onMessage(name, (data) => {
+        // Native input already enters through queued stdout. The fallback must
+        // share that order with player reports before it changes or reads state.
+        fallback.onMessage(name, (data) => onMain(() => {
           if (name === "ready") fallbackReady = true;
           onMessage(name, data);
-        });
+        }));
       }
       fallbackMounted = true;
     }

@@ -708,8 +708,10 @@
     if (!collection || removeTarget) return;
     removeTarget = { ...collection, op, id };
     byId("remove-title").textContent = collection.torrent ? "Убрать торрент с Полки?" : "Убрать папку с Полки?";
-    byId("remove-description").textContent = collection.torrent ? "Загрузки этой раздачи и её очередь будут удалены. Исходный .torrent и таймкоды останутся."
-      : "Папка исчезнет с Полки. Видео, другие файлы на диске и прогресс просмотра останутся.";
+    const resetWarning = "Настройки озвучки и прогресс просмотра будут удалены.";
+    byId("remove-description").textContent = collection.torrent
+      ? `${resetWarning} Загрузки раздачи и задания очереди тоже будут удалены. Исходный .torrent останется.`
+      : `${resetWarning} Видео и другие файлы останутся на диске.`;
     ui.confirmRemove.textContent = collection.torrent ? "Убрать торрент" : "Убрать папку";
     ui.removeName.textContent = folderName(removeTarget);
     if (op!=="remove") {

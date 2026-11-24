@@ -16,11 +16,19 @@ const shelf = createShelfWindow(handleWindowMessage, refresh, windowModulePath, 
 const engine = makeTorrentEngine(windowModulePath, utils, file, onMain);
 const readAudioTracks = createAudioReader(windowModulePath, utils, onMain);
 const audioChoices = readAudioChoices(preferences);
+const manualAudioRevisions = new Map();
 const audioReads = new Map();
+const purgingTorrents = new Set();
+const PURGE_IN_PROGRESS = "Дождитесь удаления загрузок этой раздачи.";
+let importingTorrents = 0;
 
 function saveAudioChoice(key, choice) {
   // selectedIndex identifies a row in the saved list, never a track number in IINA.
   audioChoices.set(key, choice);
+  saveAudioChoices();
+}
+
+function saveAudioChoices() {
   writePreference(preferences, AUDIO_CHOICES_PREF, [...audioChoices]);
 }
 
@@ -64,12 +72,21 @@ function readCollectionOrder() {
 }
 const collectionOrder = readCollectionOrder();
 function saveOrder() { writePreference(preferences, "collectionOrder", [...collectionOrder]); }
+function isCurrentCollection({ collection, generation }) {
+  return collectionOrder.has(collection) && generation === progress.collectionGeneration(collection);
+}
+function isCollectionVideo(collection, path) {
+  const item = torrents.get(collection);
+  return item ? item.byPath.has(path) : isInLibrary(path, [collection]);
+}
 let selected = collectionOrder.has(previousSelection) ? previousSelection : collectionOrder.values().next().value ?? null;
 if (selected !== previousSelection) writePreference(preferences, "selectedFolder", selected);
 let listing = { videos: [] };
+const undisplayedProgress = new Set();
 let lastBatch = null;
 let nextUndoToken = 0;
 let playerId = null;
+let activePlayback = null;
 let appearance = null;
 let contextPlayer = null;
 let starting = null;
@@ -121,6 +138,36 @@ function player() {
   return playerId;
 }
 
+function playbackSnapshot(collection) {
+  const generation = progress.collectionGeneration(collection);
+  const positions = new Map();
+  const useShelfPositions = torrents.has(collection) || generation !== null;
+  if (useShelfPositions) {
+    for (const { path } of listing.videos) {
+      const position = progress.startPosition(path, false);
+      if (position > 0) positions.set(pathKey(path), position);
+    }
+  }
+  activePlayback = { collection, generation, positions, useShelfPositions };
+  return { collection, generation, audioSelection: selectedAudio(collection), positions: [...positions] };
+}
+
+function publishResumePositions(paths) {
+  if (!activePlayback?.useShelfPositions || !isCurrentCollection(activePlayback)) return;
+  const { collection, generation, positions } = activePlayback;
+  const updated = [];
+  for (const path of paths) {
+    if (!isCollectionVideo(collection, path)) continue;
+    const key = pathKey(path);
+    const position = progress.startPosition(path, false) ?? 0;
+    if (position === (positions.get(key) ?? 0)) continue;
+    if (position > 0) positions.set(key, position);
+    else positions.delete(key);
+    updated.push([key, position]);
+  }
+  if (updated.length) players.postMessage(playerId, "shelf-resume-positions", { collection, generation, positions: updated });
+}
+
 function selectFolder(path) {
   if (selected === path) return;
   cancelStart();
@@ -155,6 +202,7 @@ function sendState(batchResult) {
 
   // Transport file-derived strings as data, not as part of the host's WebView script.
   shelf.postMessage("state", { encoded: encodeURIComponent(JSON.stringify(state)) }, { appearance, hasFolders: state.collections.length > 0 });
+  if (shelf.isReady()) undisplayedProgress.clear();
   if (pendingNotice && shelf.isReady()) {
     shelf.postMessage("notice", { encoded: encodeURIComponent(pendingNotice) });
     pendingNotice = null;
@@ -162,7 +210,9 @@ function sendState(batchResult) {
 }
 
 function refresh() {
-  if (torrents.has(selected)) engine.downloads.command("refresh",{hash:torrents.get(selected).hash}).catch((e)=>notify(e.message));
+  if (torrents.has(selected) && !purgingTorrents.has(selected)) {
+    engine.downloads.command("refresh",{hash:torrents.get(selected).hash}).catch((e)=>notify(e.message));
+  }
   try {
     listing = torrents.get(selected) ?? (selected ? scanFolder(file, selected) : { videos: [] });
   } catch (error) {
@@ -187,6 +237,13 @@ function notify(text) {
 
 async function openAudioMenu(key, { retry = false } = {}) {
   if (key !== selected || !collectionOrder.has(key)) return;
+  if (purgingTorrents.has(key)) {
+    // If no read exists, leave a retry affordance instead of an endless spinner.
+    if (!audioChoices.has(key) && !audioReads.has(key)) audioReads.set(key, { status: "error" });
+    sendState();
+    notify(PURGE_IN_PROGRESS);
+    return;
+  }
   const previous = audioReads.get(key);
   if (audioChoices.has(key) || (retry ? previous?.status !== "error" : previous)) return;
   const pending = { status: "loading" };
@@ -196,12 +253,19 @@ async function openAudioMenu(key, { retry = false } = {}) {
   try {
     const item = torrents.get(key);
     const path = item ? await engine.downloads.firstCompletedPath(item) : listing.videos[0]?.path;
+    if (audioReads.get(key) !== pending) return;
+    if (purgingTorrents.has(key)) {
+      audioReads.set(key, { status: "error" });
+      if (selected === key && shelf.isReady()) sendState();
+      return;
+    }
     const first = item?.videos[0];
     if (!path && !first) throw new Error("Нет доступной серии.");
     tracks = path ? await readAudioTracks(path) : await engine.withAudioStream(item, first.index, readAudioTracks);
   } catch (error) {
     iina.console.warn(`Не удалось прочитать озвучки: ${error}`);
   }
+  // Removing a collection invalidates this request even if the key is reused.
   if (audioReads.get(key) !== pending) return;
   if (tracks !== undefined) {
     audioReads.delete(key);
@@ -227,7 +291,12 @@ function publishAudioSelection(collection, choice, { fromPlayer = false } = {}) 
   saveAudioChoice(collection, choice);
   // The player already knows its choice. Echoing it could overwrite a newer
   // choice in the same player while the global context is processing messages.
-  if (!fromPlayer && playerId !== null) players.postMessage(playerId, "shelf-audio-selection", { collection, audioSelection: selectedAudio(collection) });
+  if (!fromPlayer && playerId !== null) players.postMessage(playerId, "shelf-audio-selection", {
+    collection, generation: progress.collectionGeneration(collection), audioSelection: selectedAudio(collection),
+    // An older window choice must not replace a newer pick already applied
+    // locally by the player but not yet processed by this queue.
+    afterRevision: manualAudioRevisions.get(collection) ?? 0,
+  });
   if (collection === selected && shelf.isReady()) sendState();
 }
 
@@ -240,7 +309,13 @@ async function importTorrent(path) {
     notify("Выберите файл с расширением .torrent.");
     return;
   }
+  // The importer writes by hash before reporting it, so its target is not yet known.
+  if (purgingTorrents.size) {
+    notify("Дождитесь удаления загрузок, затем добавьте торрент заново.");
+    return;
+  }
   notify("Читаю список файлов раздачи…");
+  importingTorrents += 1;
   try {
     const item = await engine.importFile(path);
     const existing = torrents.has(item.key);
@@ -252,6 +327,8 @@ async function importTorrent(path) {
     if (existing) notify("Эта раздача уже на Полке. Торрент-файл обновлён.");
   } catch (error) {
     notify(error.message || "Не удалось добавить торрент-файл.");
+  } finally {
+    importingTorrents -= 1;
   }
 }
 
@@ -293,13 +370,30 @@ function stopDownloadPlayback(path, id) {
   showStartup();
 }
 
-async function removeFolder(path) {
+async function purgeTorrent(item, complete) {
+  if (purgingTorrents.has(item.key)) {
+    notify(PURGE_IN_PROGRESS);
+    return;
+  }
+  if (importingTorrents) {
+    notify("Дождитесь добавления торрент-файла и повторите удаление.");
+    return;
+  }
+  purgingTorrents.add(item.key);
+  try {
+    stopDownloadPlayback(item.key);
+    await engine.downloads.command("purge", { hash: item.hash });
+    complete();
+  } finally {
+    purgingTorrents.delete(item.key);
+  }
+}
+
+function finishRemoval(path) {
   const index = [...collectionOrder].indexOf(path);
   if (index === -1) return;
   const item = torrents.get(path);
   if (item) {
-    stopDownloadPlayback(path);
-    await engine.downloads.command("purge", { hash: item.hash });
     torrents.delete(path);
     saveTorrents();
     try { removeMetadata(file, item.hash); }
@@ -310,10 +404,23 @@ async function removeFolder(path) {
   }
   collectionOrder.delete(path);
   audioReads.delete(path);
+  manualAudioRevisions.delete(path);
+  if (audioChoices.delete(path)) saveAudioChoices();
+  progress.removeCollection(path);
+  if (activePlayback?.collection === path) activePlayback = null;
+  if (playerId !== null) players.postMessage(playerId, "shelf-collection-invalidated", {
+    collection: path, generation: progress.collectionGeneration(path),
+  });
   saveOrder();
   const keys = [...collectionOrder];
   if (selected === path) selectFolder(keys[Math.min(index, keys.length - 1)] ?? null);
   refresh();
+}
+
+async function removeFolder(path) {
+  const item = torrents.get(path);
+  if (item) await purgeTorrent(item, () => finishRemoval(path));
+  else finishRemoval(path);
 }
 
 async function play(video, fromStart) {
@@ -336,8 +443,8 @@ async function play(video, fromStart) {
       const id = player();
       session.handedOff = true;
       players.postMessage(id, "shelf-prepare", {
-        session: session.id, hash: item.hash, path: video.path, title: video.title,
-        audioSelection: selectedAudio(collection), ...session.status,
+        ...playbackSnapshot(collection), session: session.id, hash: item.hash, path: video.path,
+        title: video.title, ...session.status,
       });
       shelf.close();
       const base = await session.ready;
@@ -346,8 +453,8 @@ async function play(video, fromStart) {
     } else {
       playing?.close();
       playing = null;
-      players.postMessage(player(), "shelf-play", { collection, path: video.path,
-        position: progress.startPosition(video.path, fromStart), audioSelection: selectedAudio(collection) });
+      players.postMessage(player(), "shelf-play", { ...playbackSnapshot(collection), path: video.path,
+        position: progress.startPosition(video.path, fromStart) });
       shelf.close();
     }
   } catch (error) {
@@ -359,6 +466,10 @@ async function play(video, fromStart) {
 
 function episodeAction({ collection, id, action, query } = {}) {
   if (selected !== collection || typeof id !== "string") return;
+  if (purgingTorrents.has(collection)) {
+    notify(PURGE_IN_PROGRESS);
+    return;
+  }
   const video = listing.videos.find((item) => item.id === id);
   if (!video) {
     notify("Это видео больше не в списке.");
@@ -398,12 +509,15 @@ async function batchAction({ collection, request, action, ids, undoToken } = {})
   try {
     if (selected !== collection) {
       result.error = "Папка изменилась. Выберите видео заново.";
+    } else if (action === "enqueue" && purgingTorrents.has(collection)) {
+      result.error = PURGE_IN_PROGRESS;
     } else if (action === "undo") {
       if (!lastBatch || lastBatch.token !== undoToken) {
         result.error = "Это действие уже нельзя отменить.";
       } else {
         result.changed = progress.undo(lastBatch.changes);
         result.newer = lastBatch.changes.size - result.changed;
+        if (result.changed) publishResumePositions(lastBatch.changes.keys());
         lastBatch = null;
       }
     } else if (["enqueue", "mark-watched", "reset-progress"].includes(action) && Array.isArray(ids) &&
@@ -422,6 +536,7 @@ async function batchAction({ collection, request, action, ids, undoToken } = {})
         result.unchanged = videos.length - added;
       } else {
         const changes = progress.edit(action, videos);
+        publishResumePositions(changes.keys());
         result.changed = changes.size;
         result.unchanged = videos.length - changes.size;
         if (changes.size) lastBatch = { changes, action, token: ++nextUndoToken };
@@ -447,31 +562,38 @@ players.onMessage("shelf-context", ({ entries, theme } = {}) => {
 
 // IINA also closes player windows synchronously while destroying this global
 // instance. Only a live instance should persist progress or reopen the shelf.
-players.onMessage("shelf-progress", ({ path, position, duration, watched, openedAt } = {}) => onMain(() => {
+players.onMessage("shelf-progress", ({ collection, generation, path, position, duration, watched, openedAt } = {}) => onMain(() => {
+  if (collection !== undefined && !isCurrentCollection({ collection, generation })) return;
   if (typeof path !== "string" || (!isInLibrary(path, folders) && !torrents.get(path.slice(0, path.lastIndexOf("/")))?.byPath.has(path)) ||
       !Number.isFinite(position) || position < 0 ||
       !Number.isFinite(duration) || duration <= 0 || !Number.isFinite(openedAt)) return;
-  progress.recordPlayback({ path, position, duration, watched, openedAt });
+  if (progress.recordPlayback({ path, position, duration, watched, openedAt })) {
+    if (shelf.isReady()) undisplayedProgress.add(pathKey(path));
+    publishResumePositions([path]);
+  }
 }));
 
-function isCollectionEpisode(collection, path) {
-  if (!collectionOrder.has(collection)) return false;
-  const item = torrents.get(collection);
-  return item ? item.byPath.has(path) : isInLibrary(path, [collection]);
-}
+players.onMessage("shelf-external-closed", ({ path, openedAt } = {}) => onMain(() => {
+  if (typeof path !== "string" || !shelf.isReady()) return;
+  const key = pathKey(path);
+  if (progress.get(path)?.openedAt === openedAt && undisplayedProgress.delete(key) &&
+      listing.videos.some(video => pathKey(video.path) === key)) sendState();
+}));
 
-players.onMessage("shelf-audio-tracks", ({ collection, path, tracks } = {}) => onMain(() => {
-  if (!isCollectionEpisode(collection, path) || !isAudioTrackList(tracks)) return;
+players.onMessage("shelf-audio-tracks", ({ collection, generation, path, tracks } = {}) => onMain(() => {
+  if (!isCurrentCollection({ collection, generation }) || !isCollectionVideo(collection, path) || !isAudioTrackList(tracks)) return;
   if (rememberAudioTracks(collection, tracks) && collection === selected && shelf.isReady()) sendState();
 }));
 
-players.onMessage("shelf-audio-picked", ({ collection, path, generation, track } = {}) => onMain(() => {
-  if (!Number.isSafeInteger(generation) || generation < 0 ||
-      !isCollectionEpisode(collection, path) || !isAudioTrackList([track])) return;
+players.onMessage("shelf-audio-picked", ({ collection, path, generation, track, revision } = {}) => onMain(() => {
+  if (!isCurrentCollection({ collection, generation }) || !isCollectionVideo(collection, path) ||
+      !isAudioTrackList([track]) || !Number.isSafeInteger(revision) || revision < 1) return;
   const choice = audioChoices.get(collection) ?? { tracks: [], selectedIndex: null };
   const tracks = appendAudioTracks(choice.tracks, [track]);
   const selectedIndex = audioTrackIndex(tracks, track);
-  if (selectedIndex < 0 || (tracks === choice.tracks && selectedIndex === choice.selectedIndex)) return;
+  if (selectedIndex < 0) return;
+  manualAudioRevisions.set(collection, revision);
+  if (tracks === choice.tracks && selectedIndex === choice.selectedIndex) return;
   publishAudioSelection(collection, { tracks, selectedIndex }, { fromPlayer: true });
 }));
 
@@ -482,7 +604,8 @@ players.onMessage("shelf-stream-displayed", ({ session } = {}) => {
   showStartup();
 });
 
-players.onMessage("shelf-playback-closed", ({ collection, session } = {}) => onMain(() => {
+players.onMessage("shelf-playback-closed", ({ collection, generation, session } = {}) => onMain(() => {
+  if (!isCurrentCollection({ collection, generation })) return;
   if (session && session !== playing?.id) return;
   if (session && session === starting?.id) {
     starting = null;
@@ -541,9 +664,8 @@ function handleWindowMessage(name, data = {}) {
       break;
     case "clear-cache":
       if (data.path===selected && torrents.has(selected)) {
-        stopDownloadPlayback(selected);
-        engine.downloads.command("purge",{hash:torrents.get(selected).hash})
-          .then(() => notify("Загрузки раздачи удалены. Таймкоды сохранены.")).catch((e) => notify(e.message));
+        purgeTorrent(torrents.get(selected), () => notify("Загрузки раздачи удалены. Таймкоды сохранены."))
+          .catch((e) => notify(e.message));
       }
       break;
     case "window-closing": if (!starting?.handedOff) cancelStart(); break;

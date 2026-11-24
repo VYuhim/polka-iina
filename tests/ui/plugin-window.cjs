@@ -7,15 +7,16 @@ const { pathToFileURL } = require("node:url");
 
 async function openPluginWindow(page, {
   media = {}, chooseFolder, saved = {}, catalogs = {}, jobs = {}, nativeChrome = false, readAudio,
-  serveAudio, playbackBase, runProcess, dataRoot, audioGate,
+  serveAudio, playbackBase, runProcess, dataRoot, audioGate, importCatalog, replyToEngine,
 }) {
   const root = path.resolve("Polka.iinaplugin");
-  const receivers = new Map(), menuItems = new Map(), timers = [];
+  const receivers = new Map(), playerReceivers = new Map(), menuItems = new Map(), timers = [];
   const prefs = new Map(Object.entries({ libraryVersion: 2, ...saved }).map(([k, v]) => [k, JSON.stringify(v)]));
   const files = new Map(Object.entries(catalogs).map(([k, v]) => [k, JSON.stringify(v)]));
   let synced = new Map(prefs);
   const observed = { reads: [], engineCommands: [], players: [], playerMessages: [], prefs, files,
     savedPreferences: () => Object.fromEntries(Array.from(synced, ([key, value]) => [key, JSON.parse(value)])),
+    sendPlayerMessage: (name, data) => playerReceivers.get(name)(structuredClone(data)),
   };
   const mounted = Promise.withResolvers();
   const downloadsReady = Promise.withResolvers();
@@ -36,13 +37,18 @@ async function openPluginWindow(page, {
     console,
     preferences: { get: k => prefs.get(k), set: (k, v) => prefs.set(k, v), sync() { synced = new Map(prefs); } },
     global: {
-      onMessage() {},
+      onMessage(name, receive) { playerReceivers.set(name, receive); },
       createPlayerInstance(options) { observed.players.push(options); return 1; },
       postMessage(id, name, data) { observed.playerMessages.push({ id, name, data }); },
     },
     menu: { item: (name, action) => ({ name, action }), addItem: item => menuItems.set(item.name, item.action) },
     file: {
-      list: dir => Object.keys(media).filter(p => path.dirname(p) === dir).map(p => ({ filename: path.basename(p), isDir: false })),
+      list(dir) {
+        if (dataRoot && fs.existsSync(dir)) {
+          return fs.readdirSync(dir, { withFileTypes: true }).map(entry => ({ filename: entry.name, isDir: entry.isDirectory() }));
+        }
+        return Object.keys(media).filter(p => path.dirname(p) === dir).map(p => ({ filename: path.basename(p), isDir: false }));
+      },
       exists: p => files.has(resolvePath(p)) || Object.hasOwn(media, resolvePath(p)) ||
         Boolean(dataRoot && fs.existsSync(resolvePath(p))),
       read(p) {
@@ -52,7 +58,9 @@ async function openPluginWindow(page, {
       },
       delete(p) {
         const name = resolvePath(p);
-        if (!files.delete(name) && dataRoot) fs.rmSync(name, { force: true });
+        if (files.delete(name)) return;
+        if (Object.hasOwn(media, name)) delete media[name];
+        else if (dataRoot) fs.rmSync(name, { force: true });
       },
       write(p, contents) {
         const name = resolvePath(p);
@@ -67,7 +75,11 @@ async function openPluginWindow(page, {
         } else if (name.startsWith(mailbox + "/in-")) {
           const command = JSON.parse(contents);
           observed.engineCommands.push(command);
-          files.set(name.replace("/in-", "/out-"), JSON.stringify(command.op === "open" ? { base: playbackBase } : {}));
+          const standardReply = command.op === "open" ? { base: playbackBase } : {};
+          const reply = replyToEngine?.(command) ?? standardReply;
+          const respond = value => files.set(name.replace("/in-", "/out-"), JSON.stringify(value));
+          if (typeof reply.then === "function") reply.then(respond);
+          else respond(reply);
         } else if (dataRoot) fs.writeFileSync(name, contents);
         else files.set(name, contents);
       },
@@ -88,6 +100,11 @@ async function openPluginWindow(page, {
             return new Promise(() => {});
           case "TorrentStream":
             if (args[0] === "serve" && serveAudio) return serveAudio(args, stdout);
+            if (args[0] === "import" && importCatalog) {
+              const catalog = importCatalog(args[3]);
+              files.set(`${args[1]}/${catalog.hash}.json`, JSON.stringify(catalog));
+              return { status: 0, stdout: JSON.stringify({ hash: catalog.hash }) + "\n" };
+            }
             if (args[0] !== "manage") throw new Error(`Неожиданная команда: ${args}`);
             mailbox = args[4];
             files.set(mailbox + "/state", JSON.stringify({ jobs }));
