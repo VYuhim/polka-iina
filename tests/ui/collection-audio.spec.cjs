@@ -82,6 +82,35 @@ test("длинный список, пришедший после открыти�
   await expect(button).toBeInViewport({ ratio: 1 });
 });
 
+test("пополнение открытого меню сохраняет фокус на дорожке и обработку стрелок и Esc", async ({ page }) => {
+  const selected = "/Видео/Маяк";
+  const tracks = [{ title: "Дубляж", lang: "rus" }, { title: "Оригинал", lang: "eng" }];
+  const state = {
+    selected, collections: [{ path: selected, name: "Маяк" }],
+    episodes: [{ id: "1.mkv", title: "Маяк", section: "" }], continuation: 0,
+    audio: { status: "ready", tracks },
+  };
+  await openShelf(page, state);
+  const trigger = page.getByRole("button", { name: "Озвучка: по умолчанию" });
+  const menu = page.getByRole("menu", { name: "Озвучка коллекции" });
+  await trigger.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitemradio", { name: "Дубляж", exact: true })).toBeFocused();
+
+  await page.evaluate(next => window.deliverState(next), {
+    ...state, audio: { ...state.audio, tracks: [...tracks, { title: "Дубляж", lang: "eng" }] },
+  });
+
+  await expect(menu.getByRole("menuitemradio", { name: "Дубляж · Русский" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitemradio", { name: "Оригинал" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitemradio", { name: "Дубляж · Английский" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
 test("нажатие пункта меню передаёт выбор открытой коллекции", async ({ page }) => {
   const selected = "/Видео/Маяк";
   const state = {

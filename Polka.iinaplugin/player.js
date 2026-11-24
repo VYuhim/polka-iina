@@ -3,10 +3,11 @@ const { PLAYER_LABEL, fileURLPath, isInLibrary, pathKey, readFolders, watchedToE
 const { playlistText, readCatalog, validBase } = require("./torrents.js");
 const { path: viewPath, module: { createOpeningView } } = __require__("./opening-view.js");
 const { createProgressStore } = require("./progress.js");
+const { matchingTrack } = require("./audio.js");
 let current = null;
 let pending = null;
 let queue = null;
-let shelfCollection = null;
+let shelfPlayback = null;
 let lastSent = null;
 let timerStarted = false;
 let openingView = null;
@@ -50,16 +51,30 @@ function libraryHistory() {
   });
 }
 
-function selectFirstEmbeddedAudio() {
-  const first = mpv.getNative("track-list")?.find(track => track.type === "audio" && !track.external);
-  if (!first) return;
+function selectEmbeddedAudio(choice) {
+  const tracks = (mpv.getNative("track-list") ?? []).filter(track => track.type === "audio" && !track.external)
+    .map(({ id, title, lang, metadata }) => ({
+      id,
+      title: title?.trim() || metadata?.name?.trim() || "",
+      lang: lang?.trim() ?? "",
+    }));
+  const first = tracks[0];
+  if (!first) return null;
+  const match = matchingTrack(tracks, choice);
   // IINA saves watch-later on close. Keep the timecode, but don't export the
   // automatic track choice into the next external open of this file.
   const options = mpv.getNative("watch-later-options");
   if (Array.isArray(options) && options.includes("aid")) {
     mpv.set("file-local-options/watch-later-options", options.filter(option => option !== "aid").join(","));
   }
-  mpv.set("file-local-options/aid", String(first.id));
+  mpv.set("file-local-options/aid", String((match ?? first).id));
+  let notice = null;
+  if (choice && !match) {
+    const requested = choice.label ?? choice.title;
+    const replacement = first.title || "Озвучка №1";
+    notice = `${requested} недоступна в этой серии. Включена озвучка «${replacement}».`;
+  }
+  return { tracks: tracks.map(({ title, lang }) => ({ title, lang })), notice };
 }
 
 if (players.getLabel() === null) {
@@ -81,21 +96,39 @@ if (players.getLabel() === null) {
 }
 
 if (players.getLabel() === PLAYER_LABEL) {
+  let preloadedAudio = null;
   openingView = createOpeningView(iina, viewPath, (session) => players.postMessage("shelf-user-cancel", { session }),
     (session) => players.postMessage("shelf-resume-downloads", { session }));
+
+  function playbackScope(collection, audioSelection) {
+    return { collection, audioSelection, entryIds: new Set() };
+  }
+
+  function rememberPlaylist(playback, startedHere = false) {
+    const ids = (mpv.getNative("playlist") ?? []).map(entry => entry.id);
+    // An edit keeps mpv IDs of surviving entries, even when the playing entry
+    // is removed. A replacement (including the same path) has no surviving ID.
+    if (!startedHere && !ids.some(id => playback.entryIds.has(id))) return false;
+    playback.entryIds = new Set(ids);
+    return true;
+  }
+  event.on("mpv.playlist-count.changed", () => {
+    if (shelfPlayback) rememberPlaylist(shelfPlayback);
+  });
+
   function openStream(active) {
     if (active !== queue || active.stage !== "surface-shown" || !active.base) return;
     active.stage = "media";
     // core.open would close this window and open IINA's separate URL dialog.
     mpv.command("loadfile", [active.first.path, "replace"]);
   }
-  players.onMessage("shelf-prepare", ({ session, hash, path, title, text }) => {
+  players.onMessage("shelf-prepare", ({ session, hash, path, title, text, audioSelection = null }) => {
     const item = readCatalog(iina.file, hash);
     if (!item.byPath.has(path)) return;
     save({ force: true });
     current = pending = null;
-    queue = { session, item, first: { path }, stage: "surface", needsPlaylist: true };
-    shelfCollection = item.key;
+    queue = { session, item, first: { path }, stage: "surface", needsPlaylist: true,
+      playback: playbackScope(item.key, audioSelection) };
     openingView.present({ session, path, title, text });
   });
   players.onMessage("shelf-opening-status", ({ session, text, fragment, fraction }) => {
@@ -155,22 +188,37 @@ if (players.getLabel() === PLAYER_LABEL) {
       const index = active.item.byPath.get(current.path).index;
       setTimeout(() => players.postMessage("shelf-frame", {session:active.session,index}),0);
     }
+    // Wait for the real frame, not the torrent's loading surface.
+    if (preloadedAudio && shelfPlayback === preloadedAudio.playback && preloadedAudio.media === mpv.getString("path")) {
+      const { path, tracks, notice } = preloadedAudio;
+      const { collection } = shelfPlayback;
+      preloadedAudio = null;
+      if (notice) core.osd(notice);
+      setTimeout(() => players.postMessage("shelf-audio-tracks", { collection, path, tracks }), 0);
+    }
   });
   players.onMessage("shelf-cancel-open", ({ session }) => {
     if (queue?.session !== session) return;
     openingView.clear();
     queue = null;
     pending = null;
-    shelfCollection = null;
+    shelfPlayback = null;
     core.stop();
   });
-  players.onMessage("shelf-play", ({ collection, path, position } = {}) => {
+  players.onMessage("shelf-play", ({ collection, path, position, audioSelection = null } = {}) => {
     if (!readFolders(preferences).includes(collection) || !isInLibrary(path, [collection])) return;
     save({ force: true });
     openingView.clear();
     queue = null;
-    pending = { collection, path, position };
+    pending = { path, position, playback: playbackScope(collection, audioSelection) };
     core.open(path);
+  });
+  players.onMessage("shelf-audio-selection", ({ collection, audioSelection }) => {
+    // These may refer to the same scope. Update the next preload, never the
+    // current aid; on_preloaded must not read IINA's shared preferences.
+    for (const scope of [shelfPlayback, pending?.playback, queue?.playback]) {
+      if (scope?.collection === collection) scope.audioSelection = audioSelection;
+    }
   });
 
   mpv.addHook("on_load", 5, () => {
@@ -183,9 +231,10 @@ if (players.getLabel() === PLAYER_LABEL) {
       return;
     }
     if (!active.base) return;
+    const first = active.first?.path === path ? active.first : null;
+    if (!first && (shelfPlayback !== active.playback || !rememberPlaylist(active.playback))) return;
     openingView.hideBuffer();
     setTimeout(() => players.postMessage("shelf-select-media", {session:active.session,index:video.index}),0);
-    const first = active.first?.path === path ? active.first : null;
     active.first = null;
     const position = first ? first.position : createProgressStore(preferences).startPosition(path, false);
     mpv.set("stream-open-filename", active.base + video.index);
@@ -201,21 +250,24 @@ if (players.getLabel() === PLAYER_LABEL) {
     // Begin at the saved time in the demuxer; avoid a second seek/buffer
     // cycle just after the first real frame.
     if (Number.isFinite(position) && position > 0) mpv.set("file-local-options/start", position.toFixed(3));
-    pending = { collection: active.item.key, path, online: true, position: position ?? 0 };
+    pending = { playback: active.playback, path, online: true, position: position ?? 0 };
   });
-  let shelfEntryId = null;
   mpv.addHook("on_preloaded", 5, () => {
+    preloadedAudio = null;
     if (queue?.stage === "surface") return;
     const media = mpv.getString("path");
     const path = fileURLPath(media) ?? media;
     const requested = path && pending && pathKey(path) === pathKey(pending.path);
-    const playlist = mpv.getNative("playlist") ?? [];
-    // Opening even the same file from Finder replaces the playlist with new entry IDs.
-    if (requested) shelfCollection = pending.collection;
-    else if (!shelfCollection || !isInLibrary(path, [shelfCollection]) || shelfEntryId === null ||
-             !playlist.some(entry => entry.id === shelfEntryId)) shelfCollection = null;
-    shelfEntryId = shelfCollection ? playlist.find(entry => entry.playing)?.id ?? null : null;
-    if (shelfCollection) selectFirstEmbeddedAudio();
+    if (requested) {
+      shelfPlayback = pending.playback;
+      rememberPlaylist(shelfPlayback, true);
+    } else if (shelfPlayback && (!isInLibrary(path, [shelfPlayback.collection]) || !rememberPlaylist(shelfPlayback))) {
+      shelfPlayback = null;
+    }
+    if (shelfPlayback) {
+      const audio = selectEmbeddedAudio(shelfPlayback.audioSelection);
+      if (audio) preloadedAudio = { playback: shelfPlayback, media, path, ...audio };
+    }
   });
   mpv.addHook("on_load_fail", 5, () => {
     if (queue && (pending?.online || queue.stage === "surface") && queue.item.byPath.has(mpv.getString("path"))) {
@@ -275,12 +327,12 @@ event.on("iina.file-loaded", (url) => {
 event.on("mpv.playback-restart", () => save({ force: true }));
 event.on("iina.window-will-close", () => {
   save({ force: true });
-  const collection = pending?.collection ?? shelfCollection;
+  const collection = (pending?.playback ?? queue?.playback ?? shelfPlayback)?.collection;
   const session = queue?.session;
   openingView?.clear();
   queue = null;
   pending = null;
-  shelfCollection = null;
+  shelfPlayback = null;
   if (collection || session) players.postMessage("shelf-playback-closed", { collection, session });
 });
 event.on("mpv.end-file", () => {
@@ -293,5 +345,5 @@ event.on("mpv.shutdown", () => {
   current = null;
   pending = null;
   queue = null;
-  shelfCollection = null;
+  shelfPlayback = null;
 });

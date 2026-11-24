@@ -6,6 +6,7 @@ const {
 const { createProgressStore } = require("./progress.js");
 const { createMainQueue } = require("./main-queue.js");
 const { createAudioReader } = require("./audio-reader.js");
+const { AUDIO_CHOICES_PREF, appendAudioTracks, isAudioTrackList, isTrackIndex, readAudioChoices } = require("./audio.js");
 const { makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
 // The host's module loader resolves the installed (or development-linked)
 // bundle; relative paths in utils.exec are not relative to the plugin.
@@ -14,32 +15,29 @@ const onMain = createMainQueue();
 const shelf = createShelfWindow(handleWindowMessage, refresh, windowModulePath, onMain);
 const engine = makeTorrentEngine(windowModulePath, utils, file, onMain);
 const readAudioTracks = createAudioReader(windowModulePath, utils, onMain);
-const AUDIO_CHOICES_PREF = "collectionAudio";
-const audioChoices = readAudioChoices();
+const audioChoices = readAudioChoices(preferences);
 const audioReads = new Map();
-
-function readAudioChoices() {
-  const saved = readPreference(preferences, AUDIO_CHOICES_PREF, []);
-  const audio = new Map();
-  for (const entry of Array.isArray(saved) ? saved : []) {
-    if (!Array.isArray(entry) || typeof entry[0] !== "string") continue;
-    const [key, value] = entry;
-    const tracks = value?.tracks;
-    if (!Array.isArray(tracks) || !tracks.every(track => typeof track?.title === "string" && typeof track.lang === "string")) continue;
-    const index = value.selectedIndex;
-    audio.set(key, { tracks, selectedIndex: isTrackIndex(tracks, index) ? index : null });
-  }
-  return audio;
-}
-
-function isTrackIndex(tracks, index) {
-  return Number.isInteger(index) && index >= 0 && index < tracks.length;
-}
 
 function saveAudioChoice(key, choice) {
   // selectedIndex identifies a row in the saved list, never a track number in IINA.
   audioChoices.set(key, choice);
   writePreference(preferences, AUDIO_CHOICES_PREF, [...audioChoices]);
+}
+
+function rememberAudioTracks(key, found) {
+  const choice = audioChoices.get(key) ?? { tracks: [], selectedIndex: null };
+  const tracks = appendAudioTracks(choice.tracks, found);
+  if (tracks === choice.tracks) return false;
+  saveAudioChoice(key, { ...choice, tracks });
+  return true;
+}
+
+function selectedAudio(key) {
+  // null means the collection default. The label is for OSD only; the player
+  // matches title/lang and never receives a saved row index or an mpv track ID.
+  const choice = audioChoices.get(key);
+  const track = choice?.tracks[choice.selectedIndex];
+  return track ? { ...track, label: track.title || `Озвучка №${choice.selectedIndex + 1}` } : null;
 }
 
 let folders = readFolders(preferences);
@@ -207,9 +205,12 @@ async function openAudioMenu(key, { retry = false } = {}) {
   if (audioReads.get(key) !== pending) return;
   if (tracks !== undefined) {
     audioReads.delete(key);
-    saveAudioChoice(key, { tracks, selectedIndex: null });
-  } else {
+    if (audioChoices.has(key)) rememberAudioTracks(key, tracks);
+    else saveAudioChoice(key, { tracks, selectedIndex: null });
+  } else if (!audioChoices.has(key)) {
     audioReads.set(key, { status: "error" });
+  } else {
+    audioReads.delete(key);
   }
   if (selected === key && shelf.isReady()) sendState();
 }
@@ -220,6 +221,9 @@ function selectAudio(collection, index) {
   const choice = audioChoices.get(collection);
   if (!choice || index === choice.selectedIndex || (index !== null && !isTrackIndex(choice.tracks, index))) return;
   saveAudioChoice(collection, { ...choice, selectedIndex: index });
+  // Global owns persistence. Player selections will use the same publication
+  // path after saving; a live switch is a separate player action.
+  if (playerId !== null) players.postMessage(playerId, "shelf-audio-selection", { collection, audioSelection: selectedAudio(collection) });
   if (collection === selected) sendState();
 }
 
@@ -328,7 +332,8 @@ async function play(video, fromStart) {
       const id = player();
       session.handedOff = true;
       players.postMessage(id, "shelf-prepare", {
-        session: session.id, hash: item.hash, path: video.path, title: video.title, ...session.status,
+        session: session.id, hash: item.hash, path: video.path, title: video.title,
+        audioSelection: selectedAudio(collection), ...session.status,
       });
       shelf.close();
       const base = await session.ready;
@@ -337,7 +342,8 @@ async function play(video, fromStart) {
     } else {
       playing?.close();
       playing = null;
-      players.postMessage(player(), "shelf-play", { collection, path: video.path, position: progress.startPosition(video.path, fromStart) });
+      players.postMessage(player(), "shelf-play", { collection, path: video.path,
+        position: progress.startPosition(video.path, fromStart), audioSelection: selectedAudio(collection) });
       shelf.close();
     }
   } catch (error) {
@@ -442,6 +448,13 @@ players.onMessage("shelf-progress", ({ path, position, duration, watched, opened
       !Number.isFinite(position) || position < 0 ||
       !Number.isFinite(duration) || duration <= 0 || !Number.isFinite(openedAt)) return;
   progress.recordPlayback({ path, position, duration, watched, openedAt });
+}));
+
+players.onMessage("shelf-audio-tracks", ({ collection, path, tracks } = {}) => onMain(() => {
+  if (!collectionOrder.has(collection) || !isAudioTrackList(tracks)) return;
+  const item = torrents.get(collection);
+  if (!(item ? item.byPath.has(path) : isInLibrary(path, [collection]))) return;
+  if (rememberAudioTracks(collection, tracks) && collection === selected && shelf.isReady()) sendState();
 }));
 
 players.onMessage("shelf-stream-displayed", ({ session } = {}) => {

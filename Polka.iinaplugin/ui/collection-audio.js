@@ -47,21 +47,27 @@ function createCollectionAudioMenu(button, menu, { onOpen, onSelect, onRetry }) 
     const checkedRow = (audio?.selectedIndex ?? -1) + 1;
     const text = checkedRow && labels[checkedRow] ? `Озвучка: ${labels[checkedRow]}` : defaultCaption;
     if (caption.textContent !== text) caption.textContent = text;
-    if (items.children.length !== labels.length || labels.some((label, index) => items.children[index].textContent !== label)) {
-      items.replaceChildren(...labels.map((label, index) => {
-        const item = document.createElement("button");
+    // The collection list is append-only. Keep existing buttons (and their
+    // focus), even when a newly discovered language changes their labels.
+    for (const [index, label] of labels.entries()) {
+      let item = items.children[index];
+      if (!item) {
+        item = document.createElement("button");
         item.type = "button";
         item.className = "episode-menu-item";
         item.setAttribute("role", "menuitemradio");
         item.tabIndex = -1;
         item.dataset.action = index === 0 ? "default" : String(index - 1);
-        item.textContent = label;
-        return item;
-      }));
-    }
-    for (const [index, item] of Array.from(items.children).entries()) {
+        items.append(item);
+      }
+      if (item.textContent !== label) item.textContent = label;
       const checked = String(index === checkedRow);
       if (item.getAttribute("aria-checked") !== checked) item.setAttribute("aria-checked", checked);
+    }
+    while (items.children.length > labels.length) {
+      const removed = items.lastElementChild;
+      if (removed === document.activeElement) menu.focus({ preventScroll: true });
+      removed.remove();
     }
   }
 
