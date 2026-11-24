@@ -6,7 +6,7 @@ const {
 const { createProgressStore } = require("./progress.js");
 const { createMainQueue } = require("./main-queue.js");
 const { createAudioReader } = require("./audio-reader.js");
-const { AUDIO_CHOICES_PREF, appendAudioTracks, isAudioTrackList, isTrackIndex, readAudioChoices } = require("./audio.js");
+const { AUDIO_CHOICES_PREF, appendAudioTracks, audioTrackIndex, isAudioTrackList, isTrackIndex, readAudioChoices } = require("./audio.js");
 const { makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
 // The host's module loader resolves the installed (or development-linked)
 // bundle; relative paths in utils.exec are not relative to the plugin.
@@ -220,11 +220,15 @@ function selectAudio(collection, index) {
   if (!collectionOrder.has(collection)) return;
   const choice = audioChoices.get(collection);
   if (!choice || index === choice.selectedIndex || (index !== null && !isTrackIndex(choice.tracks, index))) return;
-  saveAudioChoice(collection, { ...choice, selectedIndex: index });
-  // Global owns persistence. Player selections will use the same publication
-  // path after saving; a live switch is a separate player action.
-  if (playerId !== null) players.postMessage(playerId, "shelf-audio-selection", { collection, audioSelection: selectedAudio(collection) });
-  if (collection === selected) sendState();
+  publishAudioSelection(collection, { ...choice, selectedIndex: index });
+}
+
+function publishAudioSelection(collection, choice, { fromPlayer = false } = {}) {
+  saveAudioChoice(collection, choice);
+  // The player already knows its choice. Echoing it could overwrite a newer
+  // choice in the same player while the global context is processing messages.
+  if (!fromPlayer && playerId !== null) players.postMessage(playerId, "shelf-audio-selection", { collection, audioSelection: selectedAudio(collection) });
+  if (collection === selected && shelf.isReady()) sendState();
 }
 
 function saveTorrents() {
@@ -450,11 +454,25 @@ players.onMessage("shelf-progress", ({ path, position, duration, watched, opened
   progress.recordPlayback({ path, position, duration, watched, openedAt });
 }));
 
-players.onMessage("shelf-audio-tracks", ({ collection, path, tracks } = {}) => onMain(() => {
-  if (!collectionOrder.has(collection) || !isAudioTrackList(tracks)) return;
+function isCollectionEpisode(collection, path) {
+  if (!collectionOrder.has(collection)) return false;
   const item = torrents.get(collection);
-  if (!(item ? item.byPath.has(path) : isInLibrary(path, [collection]))) return;
+  return item ? item.byPath.has(path) : isInLibrary(path, [collection]);
+}
+
+players.onMessage("shelf-audio-tracks", ({ collection, path, tracks } = {}) => onMain(() => {
+  if (!isCollectionEpisode(collection, path) || !isAudioTrackList(tracks)) return;
   if (rememberAudioTracks(collection, tracks) && collection === selected && shelf.isReady()) sendState();
+}));
+
+players.onMessage("shelf-audio-picked", ({ collection, path, generation, track } = {}) => onMain(() => {
+  if (!Number.isSafeInteger(generation) || generation < 0 ||
+      !isCollectionEpisode(collection, path) || !isAudioTrackList([track])) return;
+  const choice = audioChoices.get(collection) ?? { tracks: [], selectedIndex: null };
+  const tracks = appendAudioTracks(choice.tracks, [track]);
+  const selectedIndex = audioTrackIndex(tracks, track);
+  if (selectedIndex < 0 || (tracks === choice.tracks && selectedIndex === choice.selectedIndex)) return;
+  publishAudioSelection(collection, { tracks, selectedIndex }, { fromPlayer: true });
 }));
 
 players.onMessage("shelf-stream-displayed", ({ session } = {}) => {

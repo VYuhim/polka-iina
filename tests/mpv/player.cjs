@@ -28,7 +28,7 @@ function loadPlugin(entry, iina, timers) {
 
 // Only IINA is adapted. Load the shipped player and its own modules; hooks,
 // tracks, decoding, playback position and playlist events all belong to mpv.
-async function openPlayer(folder, label, savedAudio) {
+async function openPlayer(folder, label, savedAudio, { otherCollections = [], deferEndFile = false } = {}) {
   const socket = join(folder, "mpv.sock");
   const args = ["--no-config", "--no-terminal", "--idle", "--pause", "--vo=null", "--ao=null",
     `--watch-later-dir=${join(folder, "watch-later")}`,
@@ -40,8 +40,9 @@ async function openPlayer(folder, label, savedAudio) {
   const messages = new EventEmitter();
   const sent = new EventEmitter();
   const hooks = new EventEmitter();
-  const prefs = new Map([["folders", JSON.stringify([folder])]]);
-  if (savedAudio) prefs.set("collectionAudio", JSON.stringify([[folder, savedAudio]]));
+  const prefs = new Map([["folders", JSON.stringify([folder, ...otherCollections.map(([path]) => path)])]]);
+  const audio = [...(savedAudio ? [[folder, savedAudio]] : []), ...otherCollections];
+  if (audio.length) prefs.set("collectionAudio", JSON.stringify(audio));
   const timers = [];
   function command(...args) {
     const reply = JSON.parse(execFileSync("python3", [join(__dirname, "ipc.py"), socket, JSON.stringify(args)]));
@@ -88,6 +89,7 @@ async function openPlayer(folder, label, savedAudio) {
     ...iina.preferences, get: key => key === "collectionAudio" ? undefined : prefs.get(key),
   } }, timers);
 
+  let deferredEnd;
   const lines = createInterface({ input: ipc });
   lines.on("line", line => {
     const message = JSON.parse(line);
@@ -96,17 +98,24 @@ async function openPlayer(folder, label, savedAudio) {
       try { hooks.emit(message.args[1]); }
       finally { command("script-message-to", "hooks", "continue"); }
     } else if (message.event === "file-loaded") {
+      if (deferredEnd) {
+        events.emit("mpv.end-file", deferredEnd);
+        deferredEnd = null;
+      }
       const path = get("path");
       events.emit("iina.file-loaded", path.startsWith("/") ? pathToFileURL(path).href : path);
       events.emit("loaded", path);
     } else if (message.event === "property-change") {
       events.emit(`mpv.${message.name}.changed`, message.data);
+    } else if (message.event === "end-file" && message.reason === "eof" && deferEndFile) {
+      // Hooks run in IINA's mpv queue. Main-queue events can arrive after the next preload.
+      deferredEnd = message;
     } else if (message.event) {
       events.emit(`mpv.${message.event}`, message);
     }
   });
   const ready = once(events, "ready", { signal: AbortSignal.timeout(5000) });
-  ipc.write('{"command":["observe_property",2,"playlist-count"]}\n{"command":["get_property","mpv-version"],"request_id":1}\n');
+  ipc.write('{"command":["observe_property",2,"playlist-count"]}\n{"command":["observe_property",3,"aid"]}\n{"command":["get_property","mpv-version"],"request_id":1}\n');
   await ready;
   async function load(action) {
     const [[path]] = await Promise.all([

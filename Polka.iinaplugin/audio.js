@@ -80,4 +80,11 @@ function matchingTrack(tracks, choice) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-module.exports = { AUDIO_CHOICES_PREF, appendAudioTracks, isAudioTrackList, isTrackIndex, readAudioChoices, matchingTrack };
+function audioTrackIndex(tracks, track) {
+  const title = titleKey(track.title);
+  if (!title) return -1;
+  const lang = languageKey(track.lang);
+  return tracks.findIndex(candidate => titleKey(candidate.title) === title && languageKey(candidate.lang) === lang);
+}
+
+module.exports = { AUDIO_CHOICES_PREF, appendAudioTracks, audioTrackIndex, isAudioTrackList, isTrackIndex, readAudioChoices, matchingTrack };
