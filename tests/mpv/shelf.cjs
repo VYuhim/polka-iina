@@ -1,0 +1,49 @@
+const { once, EventEmitter } = require("node:events");
+const { resolve } = require("node:path");
+const { pathToFileURL } = require("node:url");
+
+// Run the global entry with IINA's fallback window hosted in WebKit.
+async function connectShelf(page, player) {
+  const menu = new Map(), incoming = new EventEmitter(), opened = new EventEmitter();
+  let url, visible = false;
+  await page.exposeFunction("postToPlugin", (name, data) => incoming.emit(name, data));
+  await page.addInitScript(() => {
+    const listeners = new Map();
+    window.iina = {
+      onMessage: (name, fn) => listeners.set(name, fn),
+      postMessage: (name, data = {}) => window.postToPlugin(name, data),
+      deliver: (name, data) => listeners.get(name)?.(data),
+    };
+  });
+  player.startGlobal({
+    console,
+    global: {
+      onMessage: (name, fn) => player.sent.on(name, fn), createPlayerInstance: () => 1,
+      postMessage: (id, name, value) => player.messages.emit(name, value),
+    },
+    menu: { item: (name, fn) => ({ name, fn }), addItem: ({ name, fn }) => menu.set(name, fn) },
+    utils: {
+      exec(binary) {
+        if (binary.endsWith("/ShelfWindow")) return Promise.reject(new Error("Linux"));
+        return new Promise(() => {}); // No download service needed for a folder.
+      },
+    },
+    standaloneWindow: {
+      loadFile: path => { url = pathToFileURL(resolve("Polka.iinaplugin", path)).href; },
+      onMessage: (name, fn) => incoming.on(name, fn),
+      postMessage: (name, data) => page.evaluate(([name, data]) => window.iina.deliver(name, data), [name, data]),
+      open() { visible = true; opened.emit("open"); }, close() { visible = false; },
+      isOpen: () => visible, setProperty() {}, setFrame() {},
+    },
+  });
+  return {
+    async open() {
+      const shown = once(opened, "open", { signal: AbortSignal.timeout(5000) });
+      menu.get("Открыть полку")();
+      await shown;
+      await page.goto(url);
+    },
+  };
+}
+
+module.exports = { connectShelf };

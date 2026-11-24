@@ -22,12 +22,7 @@ plugin="$stage/Polka.iinaplugin"
 cat "$root/tests/iina/resume-ui.js" >> "$plugin/ui/window.js"
 cat "$root/tests/iina/observe-player.js" >> "$plugin/player.js"
 mv "$plugin" "$plugins/Polka.iinaplugin"
-ffmpeg -nostdin -loglevel error -f lavfi -i color=size=64x64:rate=5 \
-  -f lavfi -i sine=frequency=330:sample_rate=8000 -f lavfi -i sine=frequency=440:sample_rate=8000 \
-  -f lavfi -i sine=frequency=550:sample_rate=8000 -map 0:v -map 1:a -map 2:a -map 3:a \
-  -t 90 -c:v mpeg4 -c:a pcm_s16le -metadata:s:a:0 title=Оригинал \
-  -metadata:s:a:1 "title=Кубик в Кубе" -metadata:s:a:2 title=LostFilm \
-  -disposition:a:0 0 -disposition:a:1 0 -disposition:a:2 default "$stage/media/2.mkv"
+sh "$root/tests/fixtures/audio-episode.sh" "$stage/media/2.mkv"
 cp "$stage/media/2.mkv" "$stage/media/1.mkv"
 python3 - "$plugins/.preferences/$id.plist" "$stage/media" <<'PY'
 import json, plistlib, sys
