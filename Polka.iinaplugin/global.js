@@ -283,21 +283,23 @@ function selectAudio(collection, index) {
   // An import may change selected before its snapshot reaches the open menu.
   if (!collectionOrder.has(collection)) return;
   const choice = audioChoices.get(collection);
-  if (!choice || index === choice.selectedIndex || (index !== null && !isTrackIndex(choice.tracks, index))) return;
-  publishAudioSelection(collection, { ...choice, selectedIndex: index });
+  if (!choice || (index !== null && !isTrackIndex(choice.tracks, index))) return;
+  // Even the checked item can be reapplied after a one-episode substitution.
+  publishAudioSelection(collection, index === choice.selectedIndex ? choice : { ...choice, selectedIndex: index });
 }
 
 function publishAudioSelection(collection, choice, { fromPlayer = false } = {}) {
-  saveAudioChoice(collection, choice);
+  const changed = audioChoices.get(collection) !== choice;
+  if (changed) saveAudioChoice(collection, choice);
   // The player already knows its choice. Echoing it could overwrite a newer
   // choice in the same player while the global context is processing messages.
   if (!fromPlayer && playerId !== null) players.postMessage(playerId, "shelf-audio-selection", {
-    collection, generation: progress.collectionGeneration(collection), audioSelection: selectedAudio(collection),
+    collection, generation: progress.collectionGeneration(collection), audioSelection: selectedAudio(collection), applyNow: true,
     // An older window choice must not replace a newer pick already applied
     // locally by the player but not yet processed by this queue.
     afterRevision: manualAudioRevisions.get(collection) ?? 0,
   });
-  if (collection === selected && shelf.isReady()) sendState();
+  if (changed && collection === selected && shelf.isReady()) sendState();
 }
 
 function saveTorrents() {
@@ -587,7 +589,8 @@ players.onMessage("shelf-audio-tracks", ({ collection, generation, path, tracks 
 
 players.onMessage("shelf-audio-picked", ({ collection, path, generation, track, revision } = {}) => onMain(() => {
   if (!isCurrentCollection({ collection, generation }) || !isCollectionVideo(collection, path) ||
-      !isAudioTrackList([track]) || !Number.isSafeInteger(revision) || revision < 1) return;
+      !isAudioTrackList([track]) || !Number.isSafeInteger(revision) ||
+      revision <= (manualAudioRevisions.get(collection) ?? 0)) return;
   const choice = audioChoices.get(collection) ?? { tracks: [], selectedIndex: null };
   const tracks = appendAudioTracks(choice.tracks, [track]);
   const selectedIndex = audioTrackIndex(tracks, track);

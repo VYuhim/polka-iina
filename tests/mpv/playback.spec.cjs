@@ -7,6 +7,7 @@ const { basename, join, resolve } = require("node:path");
 const { promisify } = require("node:util");
 const { expect, test: base } = require("@playwright/test");
 const { createAudioReadGate } = require("../fixtures/audio-read-gate.cjs");
+const { openPluginWindow } = require("../ui/plugin-window.cjs");
 const { openPlayer } = require("./player.cjs");
 const { connectShelf } = require("./shelf.cjs");
 
@@ -368,7 +369,7 @@ test.describe("сохранённая озвучка LostFilm", () => {
       await expect(page.getByRole("button", { name: `Озвучка: ${winner}` })).toBeVisible();
       expect(sentToPlayer.map(({ audioSelection, afterRevision }) => [audioSelection.title, afterRevision]))
         .toEqual([["Оригинал", windowFirst ? 0 : 1]]);
-      expect(player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+      await expect.poll(() => player.get("current-tracks/audio/title")).toBe(winner);
 
       player.command("loadfile", next, "append");
       expect(await player.load(() => player.command("set_property", "pause", false))).toBe(next);
@@ -435,7 +436,7 @@ test.describe("сохранённая озвучка LostFilm", () => {
     } finally { rmSync(another, { recursive: true, force: true }); }
   });
 
-  test("Полка находит LostFilm на пятой дорожке, а внешнее открытие того же файла не читает и не меняет выбор",
+  test("Полка находит LostFilm на пятой дорожке, а внешнее открытие того же файла отделяет выбор в обе стороны",
     async ({ page, folder, player }) => {
       const file = audioEpisode(folder, "Маяк", [
         { title: "Кубик в Кубе" }, { title: "Комментарий" }, original, { title: "Дубляж" }, { ...lostFilm, title: " LOSTFILM " },
@@ -460,12 +461,16 @@ test.describe("сохранённая озвучка LostFilm", () => {
       expect(player.get("current-tracks/audio/title")).toBe("Оригинал");
       const picked = [];
       player.sent.on("shelf-audio-picked", value => picked.push(value));
-      await switchAudio(player, 1);
-      expect(player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+      await switchAudio(player, 2);
+      expect(player.get("current-tracks/audio/title")).toBe("Комментарий");
       expect(picked).toEqual([]);
       await shelf.open();
       await page.getByRole("button", { name: "Озвучка: LostFilm" }).click();
       await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText(["LostFilm"]);
+      await menu.getByRole("menuitemradio", { name: "По умолчанию" }).click();
+      await expect(page.getByRole("button", { name: "Озвучка: по умолчанию" })).toBeVisible();
+      expect(player.get("current-tracks/audio/title")).toBe("Комментарий"); // First is «Кубик в Кубе».
+      expect(picked).toEqual([]);
     });
 
   test("ручная смена после временной замены звучит разово, а при автопереходе возвращается LostFilm", async ({ page, folder, player }) => {
@@ -532,9 +537,10 @@ test.describe("сохранённая озвучка LostFilm", () => {
     await expect(page.getByRole("button", { name: "Озвучка: по умолчанию" })).toBeVisible();
   });
 
-  test("изменение выбора на Полке действует со следующей серии, не переключая текущую", async ({ page, folder, player }) => {
-    const first = audioEpisode(folder, "Берег", [original, lostFilm], { duration: 1 });
-    const next = audioEpisode(folder, "Маяк", [lostFilm, original]);
+  test("выбор на Полке меняет озвучку на паузе в 12:30 и действует в следующей серии", async ({ page, folder, player }) => {
+    const dub = { title: "Кубик в Кубе", lang: "rus" };
+    const first = audioEpisode(folder, "Берег", [original, lostFilm, dub], { duration: 760 });
+    const next = audioEpisode(folder, "Маяк", [original, dub, lostFilm], { defaultAudio: 2 });
     const shelf = await connectShelf(page, player);
     await shelf.open();
     const row = page.getByRole("button", { name: /^Воспроизвести: Берег/ });
@@ -542,16 +548,299 @@ test.describe("сохранённая озвучка LostFilm", () => {
     expect(player.get("current-tracks/audio/title")).toBe("LostFilm");
     player.command("loadfile", next, "append");
     await shelf.open();
+    player.command("seek", 750, "absolute+exact");
+    await expect.poll(() => player.get("seeking")).toBe(false);
+    await expect.poll(() => player.get("time-pos")).toBeCloseTo(750, 1);
+    const starts = [];
+    player.events.on("mpv.start-file", event => starts.push(event));
 
     await page.getByRole("button", { name: "Озвучка: LostFilm" }).click();
     const menu = page.getByRole("menu", { name: "Озвучка коллекции" });
-    await menu.getByRole("menuitemradio", { name: "Оригинал" }).click();
+    await menu.getByRole("menuitemradio", { name: "Кубик в Кубе" }).click();
+    await expect(page.getByRole("button", { name: "Озвучка: Кубик в Кубе" })).toBeVisible();
+    await expect.poll(() => player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+    await expect.poll(() => player.get("seeking")).toBe(false);
+    expect(player.get("path")).toBe(first);
+    expect(player.get("pause")).toBe(true);
+    expect(player.get("time-pos")).toBeCloseTo(750, 1);
+    expect(starts).toEqual([]);
+
+    expect(await player.load(() => player.command("playlist-next", "force"))).toBe(next);
+    expect(player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+  });
+
+  test("сброс на Полке включает первую дорожку, пока серия продолжает играть", async ({ page, folder, player }) => {
+    const file = audioEpisode(folder, "Берег", [original, lostFilm], { duration: 60, defaultAudio: 1 });
+    const shelf = await connectShelf(page, player);
+    await shelf.open();
+    expect(await player.load(() => page.getByRole("button", { name: /^Воспроизвести: Берег/ }).click())).toBe(file);
+    expect(player.get("current-tracks/audio/title")).toBe("LostFilm");
+    await shelf.open();
+    player.command("seek", 25, "absolute+exact");
+    await expect.poll(() => player.get("time-pos")).toBeCloseTo(25, 1);
+    player.command("set_property", "pause", false);
+    await expect.poll(() => player.get("time-pos")).toBeGreaterThan(25);
+    const before = player.get("time-pos");
+    const startedAt = performance.now();
+    const starts = [];
+    player.events.on("mpv.start-file", event => starts.push(event));
+
+    await page.getByRole("button", { name: "Озвучка: LostFilm" }).click();
+    const menu = page.getByRole("menu", { name: "Озвучка коллекции" });
+    await menu.getByRole("menuitemradio", { name: "По умолчанию" }).click();
+    await expect(page.getByRole("button", { name: "Озвучка: по умолчанию" })).toBeVisible();
+    await expect.poll(() => player.get("current-tracks/audio/title")).toBe("Оригинал");
+    expect(player.get("path")).toBe(file);
+    expect(player.get("pause")).toBe(false);
+    const after = player.get("time-pos");
+    expect(after).toBeGreaterThanOrEqual(before - 0.2);
+    expect(after).toBeLessThan(before + (performance.now() - startedAt) / 1000 + 0.4);
+    await expect.poll(() => player.get("time-pos")).toBeGreaterThan(after);
+    expect(starts).toEqual([]);
+  });
+
+  test("выбор для другой коллекции сохраняется, не меняя звук текущей серии", async ({ page, folder, player }) => {
+    audioEpisode(folder, "Берег", [original, lostFilm]);
+    const other = join(folder, "Северный маршрут");
+    mkdirSync(other);
+    const playing = audioEpisode(other, "Маяк", [{ title: "Кубик в Кубе" }, original]);
+    const shelf = await connectShelf(page, player, { chooseFolder: other });
+    await shelf.open();
+    await page.getByRole("button", { name: "Добавить папку" }).click();
+    await expect(page.getByRole("heading", { name: "Северный маршрут" })).toBeVisible();
+    expect(await player.load(() => page.getByRole("button", { name: /^Воспроизвести: Маяк/ }).click())).toBe(playing);
+    expect(player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+    await shelf.open();
+
+    const collections = page.getByRole("complementary", { name: "Коллекции на Полке" });
+    await collections.getByRole("button", { name: basename(folder) }).click();
+    await page.getByRole("button", { name: "Озвучка: LostFilm" }).click();
+    await page.getByRole("menuitemradio", { name: "Оригинал" }).click();
     await expect(page.getByRole("button", { name: "Озвучка: Оригинал" })).toBeVisible();
+    expect(player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+    expect(player.get("path")).toBe(playing);
+
+    await collections.getByRole("button", { name: "Северный маршрут" }).click();
+    await expect(page.getByRole("button", { name: "Озвучка: по умолчанию" })).toBeVisible();
+  });
+
+  test("после чужой записи исходная серия сохраняет связь с коллекцией по ID", async ({ page, folder, player }) => {
+    const dub = { title: "Кубик в Кубе", lang: "rus" };
+    const first = audioEpisode(folder, "Берег", [original, lostFilm, dub], { defaultAudio: 1 });
+    const outside = mkdtempSync(join(tmpdir(), "polka-foreign-"));
+    try {
+      const foreign = audioEpisode(outside, "Гость", [dub, original, lostFilm], { defaultAudio: 1 });
+      const shelf = await connectShelf(page, player);
+      await shelf.open();
+      const reported = once(player.sent, "shelf-audio-tracks", { signal: AbortSignal.timeout(5000) });
+      expect(await player.load(() => page.getByRole("button", { name: /^Воспроизвести: Берег/ }).click())).toBe(first);
+      await reported;
+      expect(player.get("current-tracks/audio/title")).toBe("LostFilm");
+      const originalId = player.get("playlist")[0].id;
+
+      player.command("loadfile", foreign, "append");
+      expect(await player.load(() => player.command("playlist-next", "force"))).toBe(foreign);
+      expect(player.get("current-tracks/audio/title")).toBe("Оригинал");
+      await shelf.open();
+      await page.getByRole("button", { name: "Озвучка: LostFilm" }).click();
+      await page.getByRole("menuitemradio", { name: dub.title }).click();
+      await expect(page.getByRole("button", { name: `Озвучка: ${dub.title}` })).toBeVisible();
+      expect(player.get("current-tracks/audio/title")).toBe("Оригинал");
+
+      expect(await player.load(() => player.command("playlist-prev", "force"))).toBe(first);
+      expect(player.get("playlist").find(entry => entry.playing).id).toBe(originalId);
+      expect(player.get("current-tracks/audio/title")).toBe(dub.title);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  for (const [name, finderReplaced] of [
+    ["ошибка запуска с Полки не привязывает следующее открытие того же файла из Finder", false],
+    ["неудачная замена из Finder не оставляет отложенную привязку к Полке", true],
+  ]) {
+    test(name, async ({ page, folder, player }) => {
+      const file = audioEpisode(folder, "Берег", [original, lostFilm]);
+      const contents = readFileSync(file);
+      const shelf = await connectShelf(page, player);
+      await shelf.open();
+      const held = player.holdNextShelfOpen();
+      await page.getByRole("button", { name: /^Воспроизвести: Берег/ }).click();
+      const open = await held;
+      const failed = once(player.events, "mpv.end-file", { signal: AbortSignal.timeout(5000) });
+      if (finderReplaced) {
+        player.command("loadfile", join(folder, "нет такого файла.mkv"), "replace");
+      } else {
+        writeFileSync(file, "not a video");
+        open();
+      }
+      expect((await failed)[0].reason).toBe("error");
+
+      if (!finderReplaced) writeFileSync(file, contents);
+      expect(await player.load(() => player.command("loadfile", file, "replace"))).toBe(file);
+      expect(player.get("current-tracks/audio/title")).toBe("Оригинал");
+    });
+  }
+
+  test("после повторного добавления live-выбор действует только на новое поколение коллекции", async ({ page, folder, player }) => {
+    const tracks = [original, lostFilm, { title: "Кубик в Кубе", lang: "rus" }];
+    const file = audioEpisode(folder, "Берег", tracks);
+    const shelf = await connectShelf(page, player, {
+      chooseFolder: folder,
+      async runAudioReader(_path, stdout) {
+        const metadata = JSON.stringify({ tracks }) + "\n";
+        stdout(metadata);
+        return { status: 0, stdout: metadata, stderr: "" };
+      },
+    });
+    await shelf.open();
+    const row = page.getByRole("button", { name: /^Воспроизвести: Берег/ });
+    expect(await player.load(() => row.click())).toBe(file);
+    expect(player.get("current-tracks/audio/title")).toBe("LostFilm");
+    await shelf.open();
+    await removeAndReadd(page);
+
+    const defaultButton = page.getByRole("button", { name: "Озвучка: по умолчанию" });
+    const dub = tracks[2].title;
+    await defaultButton.click();
+    await page.getByRole("menuitemradio", { name: dub }).click();
+    await expect(page.getByRole("button", { name: `Озвучка: ${dub}` })).toBeVisible();
     expect(player.get("current-tracks/audio/title")).toBe("LostFilm");
 
-    expect(await player.load(() => player.command("set_property", "pause", false))).toBe(next);
-    expect(player.get("current-tracks/audio/title")).toBe("Оригинал");
+    expect(await player.load(() => row.click())).toBe(file);
+    expect(player.get("current-tracks/audio/title")).toBe(dub);
+    await shelf.open();
+    await page.getByRole("button", { name: `Озвучка: ${dub}` }).click();
+    await page.getByRole("menuitemradio", { name: "По умолчанию" }).click();
+    await expect(defaultButton).toBeVisible();
+    await expect.poll(() => player.get("current-tracks/audio/title")).toBe("Оригинал");
   });
+
+  test("повторный явный выбор недоступной озвучки снова включает и называет замену", async ({ page, folder, player }) => {
+    const file = audioEpisode(folder, "Берег", [original, { title: "Кубик в Кубе", lang: "rus" }], { duration: 60 });
+    const shelf = await connectShelf(page, player);
+    const notices = [];
+    const fallback = "LostFilm недоступна в этой серии. Включена озвучка «Оригинал».";
+    player.events.on("osd", text => notices.push(text));
+    await shelf.open();
+    expect(await player.load(() => page.getByRole("button", { name: /^Воспроизвести: Берег/ }).click())).toBe(file);
+    await expect.poll(() => notices).toEqual([fallback]);
+    await shelf.open();
+    const button = page.getByRole("button", { name: "Озвучка: LostFilm" });
+    const menu = page.getByRole("menu", { name: "Озвучка коллекции" });
+    const dub = menu.getByRole("menuitemradio", { name: "Кубик в Кубе" });
+    const lostFilmItem = menu.getByRole("menuitemradio", { name: "LostFilm" });
+
+    await button.click();
+    await dub.click();
+    await expect.poll(() => player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+    await page.getByRole("button", { name: "Озвучка: Кубик в Кубе" }).click();
+    await lostFilmItem.click();
+    await expect(button).toBeVisible();
+    await expect.poll(() => notices).toEqual([fallback, fallback]);
+    expect(player.get("current-tracks/audio/title")).toBe("Оригинал");
+
+    player.command("set_property", "aid", 2); // A one-episode replacement in IINA.
+    await expect.poll(() => player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+    await button.click();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    expect(player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+    expect(notices).toHaveLength(2);
+
+    await button.click();
+    await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText(["LostFilm"]);
+    await lostFilmItem.click();
+    await expect(menu).toBeHidden();
+    await expect.poll(() => player.get("current-tracks/audio/title")).toBe("Оригинал");
+    await expect.poll(() => notices).toEqual([fallback, fallback, fallback]);
+    await expect(button).toBeVisible();
+    expect(player.get("path")).toBe(file);
+  });
+
+  test("до доставки первого кадра явный выбор отменяет устаревшую замену и её OSD", async ({ folder, player }) => {
+    const dub = { title: "Кубик в Кубе", lang: "rus" };
+    const file = audioEpisode(folder, "Берег", [original, dub]);
+    const notices = [], picked = [];
+    player.events.on("osd", text => notices.push(text));
+    player.sent.on("shelf-audio-picked", value => picked.push(value));
+    player.events.prependOnceListener("mpv.playback-restart", () => {
+      player.messages.emit("shelf-audio-selection", {
+        collection: folder, generation: null, audioSelection: dub, afterRevision: 0, applyNow: true,
+      });
+    });
+    const reported = once(player.sent, "shelf-audio-tracks", { signal: AbortSignal.timeout(5000) });
+    await player.playFromShelf(file);
+    await reported;
+
+    expect(player.get("current-tracks/audio/title")).toBe(dub.title);
+    expect(notices).toEqual([]);
+    await switchAudio(player, 1);
+    expect(picked.map(({ track }) => track.title)).toEqual([original.title]);
+  });
+
+  test("Полка и IINA переключают звук в обе стороны; ручной выбор сохраняется после выхода из временной замены",
+    async ({ page, folder, player }) => {
+      const dub = { title: "Кубик в Кубе", lang: "rus" };
+      const other = { title: "Другая студия", lang: "rus" };
+      const first = audioEpisode(folder, "Берег", [original, dub, other], { duration: 1.5 });
+      const next = audioEpisode(folder, "Маяк", [other, lostFilm, dub, original], { defaultAudio: 1 });
+      const shelf = await connectShelf(page, player);
+      const picked = [], notices = [];
+      player.sent.on("shelf-audio-picked", value => picked.push(value));
+      player.events.on("osd", text => notices.push(text));
+      await shelf.open();
+      const tracks = once(player.sent, "shelf-audio-tracks", { signal: AbortSignal.timeout(5000) });
+      expect(await player.load(() => page.getByRole("button", { name: /^Воспроизвести: Берег/ }).click())).toBe(first);
+      await tracks;
+      await shelf.open();
+      const button = title => page.getByRole("button", { name: `Озвучка: ${title}`, exact: true });
+      const menu = page.getByRole("menu", { name: "Озвучка коллекции" });
+      const fallback = "LostFilm недоступна в этой серии. Включена озвучка «Оригинал».";
+      expect(notices).toEqual([fallback]);
+      expect(player.get("current-tracks/audio/title")).toBe(original.title);
+
+      await button(lostFilm.title).click();
+      await menu.getByRole("menuitemradio", { name: dub.title }).click();
+      await expect(button(dub.title)).toBeVisible();
+      await expect.poll(() => player.get("current-tracks/audio/title")).toBe(dub.title);
+      await switchAudio(player, 3);
+      await expect(button(other.title)).toBeVisible();
+
+      await switchAudio(player, 0);
+      expect(player.get("current-tracks/audio/id")).toBeNull();
+      await button(other.title).click();
+      const checked = menu.getByRole("menuitemradio", { checked: true });
+      await expect(checked).toHaveText([other.title]);
+      await checked.click();
+      await expect.poll(() => player.get("current-tracks/audio/title")).toBe(other.title);
+
+      await button(other.title).click();
+      await menu.getByRole("menuitemradio", { name: lostFilm.title }).click();
+      await expect.poll(() => notices).toEqual([fallback, fallback]);
+      expect(player.get("current-tracks/audio/title")).toBe(original.title);
+      await switchAudio(player, 3);
+      expect(player.get("current-tracks/audio/title")).toBe(other.title);
+      await expect(button(lostFilm.title)).toBeVisible();
+      expect(picked.map(({ track }) => track.title)).toEqual([other.title]);
+
+      await button(lostFilm.title).click();
+      await menu.getByRole("menuitemradio", { name: other.title }).click();
+      await expect(button(other.title)).toBeVisible();
+      await switchAudio(player, 2);
+      await button(dub.title).click();
+      await expect(checked).toHaveText([dub.title]);
+      expect(player.get("pause")).toBe(true);
+      expect(player.get("path")).toBe(first);
+
+      const nextTracks = once(player.sent, "shelf-audio-tracks", { signal: AbortSignal.timeout(8000) });
+      player.command("loadfile", next, "append");
+      expect(await player.load(() => player.command("set_property", "pause", false))).toBe(next);
+      await nextTracks;
+      expect(player.get("current-tracks/audio/id")).toBe(3);
+      expect(picked.map(({ track }) => track.title)).toEqual([other.title, dub.title]);
+      expect(notices).toEqual([fallback, fallback]);
+    });
 
   test("удаление текущей записи сохраняет озвучку очереди, а внешняя замена этой же серии — нет", async ({ folder, player }) => {
     const first = audioEpisode(folder, "Берег", [original, lostFilm]);
@@ -639,6 +928,29 @@ test.describe("совпадающие названия озвучек", () => {
     expect(player.get("current-tracks/audio/title")).toBe("Оригинал");
     expect((await osd)[0]).toBe("Дубляж недоступна в этой серии. Включена озвучка «Оригинал».");
   });
+
+  test("OSD различает недоступную и заменяющую одноимённые озвучки по языку", async ({ page, folder, player }) => {
+    const english = { ...dub, lang: "eng" };
+    const file = audioEpisode(folder, "Маяк", [english, { ...english, title: " ДУБЛЯЖ " }, original]);
+    const shelf = await connectShelf(page, player);
+    await shelf.open();
+    const row = page.getByRole("button", { name: /^Воспроизвести: Маяк/ });
+    expect(await player.load(() => row.click())).toBe(file);
+    await shelf.open();
+    const russian = page.getByRole("button", { name: "Озвучка: Дубляж · Русский" });
+    await russian.click();
+    await page.getByRole("menuitemradio", { name: original.title }).click();
+    await expect.poll(() => player.get("current-tracks/audio/title")).toBe(original.title);
+    await page.getByRole("button", { name: `Озвучка: ${original.title}` }).click();
+
+    const [[notice]] = await Promise.all([
+      once(player.events, "osd", { signal: AbortSignal.timeout(5000) }),
+      page.getByRole("menuitemradio", { name: "Дубляж · Русский" }).click(),
+    ]);
+    expect(notice).toBe("Дубляж · Русский недоступна в этой серии. Включена озвучка «Дубляж · Английский».");
+    expect(player.get("current-tracks/audio/lang")).toBe("eng");
+    await expect(russian).toBeVisible();
+  });
 });
 
 test.describe("эквивалентные коды языка", () => {
@@ -693,7 +1005,7 @@ test("читатель и плеер используют metadata.name, ког�
 
 const hash = "a".repeat(40);
 const torrentCollection = `polka-torrent://${hash}`;
-async function withTorrentPlaylist(folder, player, { audioSelection = null, generation = 0, beforeNext = () => {} }, check) {
+async function withTorrentStreams(folder, check) {
   const token = "b".repeat(32);
   const files = [
     episode(folder, "1.mkv", "LostFilm", "Оригинал", "2"),
@@ -723,10 +1035,19 @@ async function withTorrentPlaylist(folder, player, { audioSelection = null, gene
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   try {
+    await check(`http://127.0.0.1:${server.address().port}/${token}/`);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+async function withTorrentPlaylist(folder, player, { audioSelection = null, generation = null, beforeNext = () => {} }, check) {
+  await withTorrentStreams(folder, async base => {
     const session = "episode-test";
     const displayed = once(player.sent, "shelf-stream-displayed", { signal: AbortSignal.timeout(10000) });
     player.messages.emit("shelf-prepare", { session, hash, path: `${torrentCollection}/0`, title: "1", audioSelection, generation });
-    player.messages.emit("shelf-stream", { session, base: `http://127.0.0.1:${server.address().port}/${token}/`, position: 0 });
+    player.messages.emit("shelf-stream", { session, base, position: 0 });
     await displayed;
     expect(player.get("current-tracks/audio/title")).toBe("LostFilm");
     await beforeNext();
@@ -738,10 +1059,7 @@ async function withTorrentPlaylist(folder, player, { audioSelection = null, gene
     });
     expect(next).toBe(`${torrentCollection}/1`);
     await check();
-  } finally {
-    server.closeAllConnections();
-    server.close();
-  }
+  });
 }
 
 test("автопереход плейлиста торрента включает первую озвучку следующей серии", async ({ folder, player }) => {
@@ -763,6 +1081,34 @@ test("ручной выбор в торрент-потоке передаёт п
       collection: torrentCollection, path: `${torrentCollection}/0`, generation: 7, track: { title: "Кубик в Кубе", lang: "" }, revision: 1,
     }]);
   } }, () => expect(player.get("current-tracks/audio/id")).toBe(3));
+});
+
+test("выбор из окна Полки переключает звук открытого торрент-потока", async ({ page, folder, player }) => {
+  await withTorrentStreams(folder, async playbackBase => {
+    const shelf = await openPluginWindow(page, {
+      nativeChrome: true, dataRoot: folder, playbackBase, player,
+      saved: { torrents: [hash], selectedFolder: torrentCollection },
+    });
+    const row = page.getByRole("button", { name: /^Воспроизвести: 1\b/ });
+    await expect(row).toBeVisible();
+    await Promise.all([
+      once(player.sent, "shelf-stream-displayed", { signal: AbortSignal.timeout(10000) }), row.click(),
+    ]);
+    const path = `${torrentCollection}/0`;
+    expect(player.get("path")).toBe(path);
+    expect(player.get("current-tracks/audio/title")).toBe("LostFilm");
+    await shelf.reopen();
+
+    const starts = [];
+    player.events.on("mpv.start-file", event => starts.push(event));
+    await page.getByRole("button", { name: "Озвучка: по умолчанию" }).click();
+    await page.getByRole("menuitemradio", { name: "Кубик в Кубе" }).click();
+    await expect(page.getByRole("button", { name: "Озвучка: Кубик в Кубе" })).toBeVisible();
+    await expect.poll(() => player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");
+    expect(player.get("path")).toBe(path);
+    expect(player.get("pause")).toBe(true);
+    expect(starts).toEqual([]);
+  });
 });
 
 test.describe("обычный плеер IINA", () => {

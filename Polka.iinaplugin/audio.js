@@ -87,4 +87,23 @@ function audioTrackIndex(tracks, track) {
   return tracks.findIndex(candidate => titleKey(candidate.title) === title && languageKey(candidate.lang) === lang);
 }
 
-module.exports = { AUDIO_CHOICES_PREF, appendAudioTracks, audioTrackIndex, isAudioTrackList, isTrackIndex, readAudioChoices, matchingTrack };
+function localizedLanguage(lang) {
+  const code = languageKey(lang);
+  if (!code) return "Язык не указан";
+  let label = code;
+  try {
+    label = new Intl.DisplayNames("ru", { type: "language" }).of(code) ?? code;
+  } catch { /* Keep an unrecognised file tag. */ }
+  return label.charAt(0).toLocaleUpperCase("ru") + label.slice(1);
+}
+
+function audioFallbackNotice(choice, first) {
+  const sameTitle = first.title && titleKey(choice.title) === titleKey(first.title);
+  const requested = sameTitle ? `${choice.title} · ${localizedLanguage(choice.lang)}` : (choice.label ?? choice.title);
+  const replacement = sameTitle ? `${first.title} · ${localizedLanguage(first.lang)}` : (first.title || "Озвучка №1");
+  return `${requested} недоступна в этой серии. Включена озвучка «${replacement}».`;
+}
+
+module.exports = {
+  AUDIO_CHOICES_PREF, appendAudioTracks, audioTrackIndex, isAudioTrackList, isTrackIndex, readAudioChoices, matchingTrack, audioFallbackNotice,
+};

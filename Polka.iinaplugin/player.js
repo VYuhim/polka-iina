@@ -2,9 +2,10 @@ const { core, event, global: players, mpv, preferences } = iina;
 const { PLAYER_LABEL, fileURLPath, isInLibrary, pathKey, readFolders, watchedToEnd } = require("./library.js");
 const { keyFor, playlistText, readCatalog, validBase } = require("./torrents.js");
 const { path: viewPath, module: { createOpeningView } } = __require__("./opening-view.js");
-const { matchingTrack } = require("./audio.js");
+const { audioFallbackNotice, matchingTrack } = require("./audio.js");
 let current = null;
 let pending = null;
+let loading = null;
 let queue = null;
 let shelfPlayback = null;
 let episodeAudio = null;
@@ -21,6 +22,16 @@ function isCurrentShelfPlayback({ collection, generation }) {
 
 function playbackIdentity({ collection, generation }) {
   return { collection, generation };
+}
+
+function playingEntryId() {
+  return (mpv.getNative("playlist") ?? []).find(entry => entry.playing)?.id;
+}
+
+function loadForMedia(media) {
+  const path = fileURLPath(media) ?? media;
+  return loading?.entryId != null && typeof path === "string" &&
+    pathKey(path) === pathKey(loading.path) && loading.entryId === playingEntryId() ? loading : null;
 }
 
 function save({ force = false, sample = true } = {}) {
@@ -72,11 +83,14 @@ function embeddedAudioTracks() {
 }
 
 function applyEmbeddedAudio(episode, choice) {
-  const first = episode.tracks[0];
-  const match = matchingTrack(episode.tracks, choice);
-  // Set the baseline before writing aid so the observer ignores this change.
-  episode.aid = String((match ?? first).id);
-  episode.temporary = Boolean(choice && !match);
+  const { tracks } = episode;
+  const first = tracks[0];
+  const match = matchingTrack(tracks, choice);
+  episode.appliedSelection = choice;
+  episode.temporary = Boolean(first && choice && !match);
+  // Record the programmatic choice before mpv notifies aid observers.
+  episode.aid = first ? String((match ?? first).id) : null;
+  if (!first) return null;
   // IINA saves watch-later on close. Keep the timecode, but don't export the
   // automatic track choice into the next external open of this file.
   const options = mpv.getNative("watch-later-options");
@@ -84,12 +98,7 @@ function applyEmbeddedAudio(episode, choice) {
     mpv.set("file-local-options/watch-later-options", options.filter(option => option !== "aid").join(","));
   }
   mpv.set("file-local-options/aid", episode.aid);
-  if (episode.temporary) {
-    const requested = choice.label ?? choice.title;
-    const replacement = first.title || "Озвучка №1";
-    return `${requested} недоступна в этой серии. Включена озвучка «${replacement}».`;
-  }
-  return null;
+  return episode.temporary ? audioFallbackNotice(choice, first) : null;
 }
 
 if (players.getLabel() === null) {
@@ -115,14 +124,21 @@ if (players.getLabel() === PLAYER_LABEL) {
   openingView = createOpeningView(iina, viewPath, (session) => players.postMessage("shelf-user-cancel", { session }),
     (session) => players.postMessage("shelf-resume-downloads", { session }));
 
-  function playbackScope(collection, generation, audioSelection, positions) {
-    return { collection, generation, audioSelection, positions: new Map(positions), entryIds: new Set() };
+  function playbackScope(collection, generation, audioSelection, positions, contains = path => isInLibrary(path, [collection])) {
+    return { collection, generation, audioSelection, positions: new Map(positions), entryIds: new Set(), contains };
+  }
+
+  function isCurrentAudioEpisode(episode) {
+    return episode.playback === shelfPlayback && isCurrentShelfPlayback(episode.playback) &&
+      !mpv.getFlag("idle-active") && episode.media === mpv.getString("path") && episode.entryId === playingEntryId();
   }
 
   function rememberPlaylist(playback, startedHere = false) {
-    const ids = (mpv.getNative("playlist") ?? []).map(entry => entry.id);
-    // An edit keeps mpv IDs of surviving entries, even when the playing entry
-    // is removed. A replacement (including the same path) has no surviving ID.
+    const ids = (mpv.getNative("playlist") ?? [])
+      .filter(({ filename }) => playback.contains(fileURLPath(filename) ?? filename))
+      .map(entry => entry.id);
+    // An edit keeps the IDs of surviving collection entries. An unrelated
+    // entry cannot carry the scope forward on its own.
     if (!startedHere && !ids.some(id => playback.entryIds.has(id))) return false;
     playback.entryIds = new Set(ids);
     return true;
@@ -138,12 +154,13 @@ if (players.getLabel() === PLAYER_LABEL) {
     mpv.command("loadfile", [active.first.path, "replace"]);
   }
   players.onMessage("shelf-prepare", ({ session, hash, path, title, text, generation = null, audioSelection = null, positions = [] }) => {
-    const playback = playbackScope(keyFor(hash), generation, audioSelection, positions);
-    if (!isCurrentShelfPlayback(playback)) return;
+    const collection = keyFor(hash);
+    if (!isCurrentShelfPlayback({ collection, generation })) return;
     const item = readCatalog(iina.file, hash);
     if (!item.byPath.has(path)) return;
+    const playback = playbackScope(collection, generation, audioSelection, positions, path => item.byPath.has(path));
     save({ force: true });
-    current = pending = null;
+    current = pending = loading = null;
     queue = { session, item, playback, first: { path }, stage: "surface", needsPlaylist: true };
     openingView.present({ session, path, title, text });
   });
@@ -205,25 +222,28 @@ if (players.getLabel() === PLAYER_LABEL) {
       setTimeout(() => players.postMessage("shelf-frame", {session:active.session,index}),0);
     }
     // Wait for the real frame, not the torrent's loading surface.
-    if (episodeAudio && !episodeAudio.ready &&
-        shelfPlayback === episodeAudio.playback && isCurrentShelfPlayback(shelfPlayback) &&
-        episodeAudio.media === mpv.getString("path")) {
-      const { path, tracks, notice } = episodeAudio;
-      const identity = playbackIdentity(shelfPlayback);
-      // Initial decoder/track setup is not a manual choice either.
-      episodeAudio.aid = mpv.getString("aid");
-      episodeAudio.ready = true;
+    const episode = episodeAudio;
+    if (episode?.loaded && !episode.ready && isCurrentAudioEpisode(episode)) {
+      const { audioSelection } = episode.playback;
+      // A choice made after preload but before the first frame still belongs
+      // to this episode; report only the result of the latest selection.
+      let notice = episode.preloadNotice;
+      if (episode.appliedSelection !== audioSelection) notice = applyEmbeddedAudio(episode, audioSelection);
+      else episode.aid = mpv.getString("aid"); // Initial decoder setup is not a manual choice.
+      episode.preloadNotice = null;
+      episode.ready = true;
       if (notice) core.osd(notice);
-      setTimeout(() => players.postMessage("shelf-audio-tracks", {
-        ...identity, path, tracks: tracks.map(({ title, lang }) => ({ title, lang })),
-      }), 0);
+      if (!episode.tracks.length) return;
+      const identity = playbackIdentity(episode.playback);
+      const tracks = episode.tracks.map(({ title, lang }) => ({ title, lang }));
+      setTimeout(() => {
+        if (isCurrentShelfPlayback(identity)) players.postMessage("shelf-audio-tracks", { ...identity, path: episode.path, tracks });
+      }, 0);
     }
   });
   event.on("mpv.aid.changed", observedAid => {
     const episode = episodeAudio;
-    if (!episode?.ready || episode.temporary || episode.playback !== shelfPlayback ||
-        !isCurrentShelfPlayback(episode.playback) ||
-        episode.media !== mpv.getString("path") || mpv.getFlag("idle-active")) return;
+    if (!episode?.ready || episode.temporary || !isCurrentAudioEpisode(episode)) return;
     // IINA's property event has no file identity. Do not apply a queued
     // notification if it disagrees with the live selection in this episode.
     const aid = mpv.getString("aid");
@@ -244,7 +264,7 @@ if (players.getLabel() === PLAYER_LABEL) {
     if (queue?.session !== session) return;
     openingView.clear();
     queue = null;
-    pending = null;
+    pending = loading = null;
     shelfPlayback = null;
     episodeAudio = null;
     core.stop();
@@ -265,11 +285,15 @@ if (players.getLabel() === PLAYER_LABEL) {
       if (scope?.collection === identity.collection && scope.generation === identity.generation) update(scope);
     }
   }
-  players.onMessage("shelf-audio-selection", ({ collection, generation, audioSelection, afterRevision = 0 }) => {
-    // Update the next preload, never the current aid.
+  players.onMessage("shelf-audio-selection", ({ collection, generation, audioSelection, afterRevision = 0, applyNow = false }) => {
     updatePlaybackScopes({ collection, generation }, scope => {
       if ((scope.manualRevision ?? 0) > afterRevision) return;
       scope.audioSelection = audioSelection;
+      const episode = episodeAudio;
+      if (applyNow && episode?.ready && episode.playback === scope && isCurrentAudioEpisode(episode)) {
+        const notice = applyEmbeddedAudio(episode, audioSelection);
+        if (notice) core.osd(notice);
+      }
     });
   });
   players.onMessage("shelf-resume-positions", ({ collection, generation, positions }) => {
@@ -283,38 +307,42 @@ if (players.getLabel() === PLAYER_LABEL) {
   players.onMessage("shelf-collection-invalidated", ({ collection, generation }) => {
     const key = pathKey(collection);
     if (generation > (invalidatedCollections.get(key) ?? -Infinity)) invalidatedCollections.set(key, generation);
-    // Keep pending and playlist identities: a delayed on_load must recognise
-    // the obsolete Shelf request rather than treating it as a Finder open.
+    // Keep pending, loading and playlist identities: delayed callbacks must
+    // recognise the obsolete Shelf request rather than treating it as Finder.
   });
 
   function prepareLocalLoad(media) {
     const path = fileURLPath(media) ?? media;
     const request = typeof path === "string" && pending && pathKey(path) === pathKey(pending.path) ? pending : null;
+    // The next load claims this request or supersedes it. Do not wait for
+    // file-loaded: a failed or interrupted load may never reach that event.
+    pending = null;
     if (request) {
       shelfPlayback = request.playback;
       rememberPlaylist(shelfPlayback, true);
-    } else if (shelfPlayback && (!isInLibrary(path, [shelfPlayback.collection]) || !rememberPlaylist(shelfPlayback))) {
+    } else if (shelfPlayback && !rememberPlaylist(shelfPlayback)) {
       shelfPlayback = null;
     }
-    if (!shelfPlayback) return;
+    const entryId = playingEntryId();
+    if (!shelfPlayback?.entryIds.has(entryId)) return;
 
-    let position = request?.position;
+    loading = { playback: shelfPlayback, path, entryId, position: request?.position };
     if (!isCurrentShelfPlayback(shelfPlayback)) {
       // Keep the old context so file-loaded cannot mistake this for a Finder open.
       mpv.set("file-local-options/resume-playback", "no");
       return;
     }
     if (!request && shelfPlayback.generation !== null) {
-      position = shelfPlayback.positions.get(pathKey(path)) ?? 0;
-      pending = { playback: shelfPlayback, path, position };
+      loading.position = shelfPlayback.positions.get(pathKey(path)) ?? 0;
     }
     // Decide before mpv loads watch-later; seeking at file-loaded is too late.
-    if (Number.isFinite(position)) mpv.set("file-local-options/resume-playback", "no");
+    if (Number.isFinite(loading.position)) mpv.set("file-local-options/resume-playback", "no");
   }
 
   mpv.addHook("on_load", 5, () => {
     // IINA can deliver the previous file's end-file after this hook and on_preloaded.
     episodeAudio = null;
+    loading = null;
     const active = queue;
     const path = mpv.getString("path");
     const video = active?.item.byPath.get(path);
@@ -328,7 +356,10 @@ if (players.getLabel() === PLAYER_LABEL) {
     }
     if (!active.base || !isCurrentShelfPlayback(active.playback)) return;
     const first = active.first?.path === path ? active.first : null;
-    if (!first && (shelfPlayback !== active.playback || !rememberPlaylist(active.playback))) return;
+    if (first) shelfPlayback = active.playback;
+    if (shelfPlayback !== active.playback || !rememberPlaylist(active.playback, Boolean(first))) return;
+    const entryId = playingEntryId();
+    if (!active.playback.entryIds.has(entryId)) return;
     openingView.hideBuffer();
     setTimeout(() => players.postMessage("shelf-select-media", {session:active.session,index:video.index}),0);
     active.first = null;
@@ -346,30 +377,23 @@ if (players.getLabel() === PLAYER_LABEL) {
     // Begin at the saved time in the demuxer; avoid a second seek/buffer
     // cycle just after the first real frame.
     if (Number.isFinite(position) && position > 0) mpv.set("file-local-options/start", position.toFixed(3));
-    pending = { playback: active.playback, path, online: true, position: position ?? 0 };
+    loading = { playback: active.playback, path, entryId, online: true, position: position ?? 0 };
   });
   mpv.addHook("on_preloaded", 5, () => {
-    if (queue?.stage === "surface") return;
     const media = mpv.getString("path");
-    const path = fileURLPath(media) ?? media;
-    const requested = path && pending && pathKey(path) === pathKey(pending.path);
-    if (requested) {
-      shelfPlayback = pending.playback;
-      rememberPlaylist(shelfPlayback, true);
-    }
-    if (shelfPlayback && isCurrentShelfPlayback(shelfPlayback)) {
-      const tracks = embeddedAudioTracks();
-      if (tracks.length) {
-        episodeAudio = { playback: shelfPlayback, media, path, tracks, ready: false };
-        episodeAudio.notice = applyEmbeddedAudio(episodeAudio, shelfPlayback.audioSelection);
-      }
-    }
+    const request = loadForMedia(media);
+    if (!request || !isCurrentShelfPlayback(request.playback)) return;
+    const { playback, path, entryId } = request;
+    const episode = { playback, entryId, media, path, tracks: embeddedAudioTracks(), loaded: false, ready: false };
+    episodeAudio = episode;
+    episode.preloadNotice = applyEmbeddedAudio(episode, playback.audioSelection);
   });
   mpv.addHook("on_load_fail", 5, () => {
-    if (queue && (pending?.online || queue.stage === "surface") && queue.item.byPath.has(mpv.getString("path"))) {
+    if (queue && (loading?.online || queue.stage === "surface") && queue.item.byPath.has(mpv.getString("path"))) {
       const session = queue.session;
       setTimeout(() => players.postMessage("shelf-stream-error", { session }), 0);
     }
+    loading = null;
   });
 }
 
@@ -385,12 +409,15 @@ event.on("iina.file-loaded", (url) => {
     queue.stage = "surface-loaded";
     return; // A loading surface is never a watch event or an episode in the playlist.
   }
-  const online = Boolean(queue && pending?.online && pending.path === media);
+  const request = loadForMedia(media);
+  loading = null;
+  if (request && episodeAudio?.entryId === request.entryId && episodeAudio.playback === request.playback) {
+    episodeAudio.loaded = true;
+  }
+  const online = Boolean(queue && request?.online);
   const path = online ? media : fileURLPath(url);
-  const request = path && pending && pathKey(path) === pathKey(pending.path) ? pending : null;
-  pending = null;
   if (!online && !isInLibrary(path, readFolders(preferences))) return;
-  const playback = request?.playback ?? shelfPlayback;
+  const playback = request?.playback;
   if (playback && !isCurrentShelfPlayback(playback)) {
     if (!online) core.seekTo(0);
     return;
@@ -432,12 +459,12 @@ event.on("iina.file-loaded", (url) => {
 event.on("mpv.playback-restart", () => save({ force: true }));
 event.on("iina.window-will-close", () => {
   save({ force: true });
-  const playback = pending?.playback ?? queue?.playback ?? shelfPlayback;
+  const playback = pending?.playback ?? loading?.playback ?? queue?.playback ?? shelfPlayback;
   const session = queue?.session;
   const external = current ?? lastSent;
   openingView?.clear();
   queue = null;
-  pending = null;
+  pending = loading = null;
   shelfPlayback = null;
   episodeAudio = null;
   fileStartedAt = null;
@@ -452,7 +479,7 @@ event.on("mpv.end-file", () => {
 event.on("mpv.shutdown", () => {
   save({ force: true, sample: false });
   current = null;
-  pending = null;
+  pending = loading = null;
   queue = null;
   shelfPlayback = null;
   episodeAudio = null;
