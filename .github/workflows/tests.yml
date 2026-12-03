@@ -6,6 +6,8 @@ jobs:
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      release_version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,6 +23,17 @@ jobs:
       - run: npm test
         env:
           TMPDIR: ${{ runner.temp }}
+      - name: Проверить, опубликована ли версия плагина
+        id: release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -er '.version | select(type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' Polka.iinaplugin/Info.json)
+          release=$(bash .github/scripts/find-release.sh "v$version")
+          if [[ $(jq -r '.draft' <<< "$release") != false ]]; then
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -42,14 +55,38 @@ jobs:
           go-version-file: native/torrent/go.mod
           cache-dependency-path: native/torrent/go.sum
       - name: Установить IINA 1.5.1
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSLo IINA.dmg https://github.com/iina/iina/releases/download/v1.5.1/IINA.v1.5.1.dmg
-          echo 'f414507ec60bcfeda3a9f539f74470253e31b619d031e7a9e9a71519da1598cd  IINA.dmg' | shasum -a 256 -c -
-          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/image" IINA.dmg
-          ditto image/IINA.app /Applications/IINA.app
-          hdiutil detach "$PWD/image"
-          command -v ffmpeg || brew install ffmpeg
+        run: sh .github/scripts/install-iina.sh
+      - run: command -v ffmpeg || brew install ffmpeg
       - run: sh tests/iina/guest.sh "${{ matrix.scenario }}"
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
+  release:
+    needs: tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.tests.outputs.release_version != ''
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.tests.outputs.release_version }}
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.tests.outputs.release_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/torrent/go.mod
+          cache-dependency-path: native/torrent/go.sum
+      - name: Установить IINA 1.5.1
+        run: sh .github/scripts/install-iina.sh
+      - name: Собрать пакет для Intel и Apple Silicon
+        run: |
+          sh native/build.sh
+          /Applications/IINA.app/Contents/MacOS/iina-plugin pack Polka.iinaplugin
+          mv "Polka.iinaplugin-$VERSION.iinaplgz" "Polka-$VERSION.iinaplgz"
+          unzip -tq "Polka-$VERSION.iinaplgz"
+      - name: Опубликовать пакет в GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/publish-release.sh "$VERSION"
