@@ -159,16 +159,15 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
   @objc private func findVideo() { deliver("focus-search", [:]) }
   @objc private func addToShelf() {
     guard panel == nil else { return }
-    let chooser = CollectionPicker.makePanel()
-    panel = chooser
-    chooser.beginSheetModal(for: window) { [weak self, weak chooser] response in
+    let chooser = CollectionPicker()
+    panel = chooser.panel
+    chooser.panel.beginSheetModal(for: window) { [weak self] response in
       defer { self?.panel = nil }
-      guard response == .OK else { return }
-      guard let selection = CollectionPicker.Selection(chooser?.url) else {
-        self?.mail.send("collection-picker-error")
-        return
+      switch chooser.result(for: response) {
+      case .picked(let selection): self?.mail.send("collection-picked", selection)
+      case .invalid: self?.mail.send("collection-picker-error")
+      case .cancelled: break
       }
-      self?.mail.send("collection-picked", ["path": selection.path, "kind": selection.kind])
     }
   }
 

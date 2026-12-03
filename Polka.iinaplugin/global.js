@@ -306,8 +306,14 @@ function saveTorrents() {
   writePreference(preferences, "torrents", Array.from(torrents.values(), ({ hash }) => hash));
 }
 
-async function importTorrent(path) {
-  if (typeof path !== "string" || !path.startsWith("/") || !/\.torrent$/i.test(path)) {
+async function importTorrent(source, kind = "torrent") {
+  if (kind === "magnet") {
+    // The sidebar button requests the system clipboard; ⌘V supplies its own URI.
+    if (source !== undefined && (typeof source !== "string" || !/^magnet:\?/i.test(source))) {
+      notify("Скопируйте полную magnet-ссылку на раздачу.");
+      return;
+    }
+  } else if (typeof source !== "string" || !source.startsWith("/") || !/\.torrent$/i.test(source)) {
     notify("Выберите файл с расширением .torrent.");
     return;
   }
@@ -316,19 +322,19 @@ async function importTorrent(path) {
     notify("Дождитесь удаления загрузок, затем добавьте торрент заново.");
     return;
   }
-  notify("Читаю список файлов раздачи…");
+  if (kind === "torrent") notify("Читаю список файлов раздачи…");
   importingTorrents += 1;
   try {
-    const item = await engine.importFile(path);
+    const item = await engine.importTorrent(source, kind);
     const existing = torrents.has(item.key);
     torrents.set(item.key, item);
     if (!existing) { collectionOrder.add(item.key); saveOrder(); }
     saveTorrents();
     selectFolder(item.key);
     refresh();
-    if (existing) notify("Эта раздача уже на Полке. Торрент-файл обновлён.");
+    if (existing && kind === "torrent") notify("Эта раздача уже на Полке. Метаданные обновлены.");
   } catch (error) {
-    notify(error.message || "Не удалось добавить торрент-файл.");
+    notify(error.message || "Не удалось добавить раздачу.");
   } finally {
     importingTorrents -= 1;
   }
@@ -373,7 +379,7 @@ async function purgeTorrent(item, complete) {
     return;
   }
   if (importingTorrents) {
-    notify("Дождитесь добавления торрент-файла и повторите удаление.");
+    notify("Дождитесь добавления раздачи и повторите удаление.");
     return;
   }
   purgingTorrents.add(item.key);
@@ -656,6 +662,7 @@ function handleWindowMessage(name, data = {}) {
       if (data.kind === "folder") addChosenFolder(data.path);
       else if (data.kind === "torrent") importTorrent(data.path);
       break;
+    case "paste-magnet": importTorrent(data.uri, "magnet"); break;
     case "collection-picker-error": notify("Не удалось выбрать папку или торрент-файл."); break;
     case "cancel-start": cancelStart(); break;
     case "resume-downloads":

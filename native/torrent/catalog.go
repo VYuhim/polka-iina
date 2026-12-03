@@ -29,6 +29,8 @@ type catalog struct {
 
 var badMetadata = errors.New("Не получилось прочитать раздачу. Выберите исправный файл .torrent.")
 
+const maxMetadataBytes = 32 << 20
+
 func label(s string) string {
 	return strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
@@ -45,13 +47,20 @@ func readMetadata(path, formats string) ([]byte, *metainfo.MetaInfo, *metainfo.I
 		return nil, nil, nil, c, errors.New("Торрент-файл недоступен. Выберите его заново.")
 	}
 	defer f.Close()
-	const maxSize = 32 << 20
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > maxSize {
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxMetadataBytes {
 		return nil, nil, nil, c, badMetadata
 	}
-	b, err := io.ReadAll(io.LimitReader(f, maxSize+1))
-	if err != nil || len(b) > maxSize {
+	b, err := io.ReadAll(io.LimitReader(f, maxMetadataBytes+1))
+	if err != nil {
+		return nil, nil, nil, c, badMetadata
+	}
+	return parseMetadata(b, formats)
+}
+
+func parseMetadata(b []byte, formats string) ([]byte, *metainfo.MetaInfo, *metainfo.Info, catalog, error) {
+	var c catalog
+	if len(b) > maxMetadataBytes {
 		return nil, nil, nil, c, badMetadata
 	}
 	mi, err := metainfo.Load(bytes.NewReader(b))
@@ -143,6 +152,10 @@ func importTorrent(source, dir, formats string) error {
 	if err != nil {
 		return err
 	}
+	return saveTorrent(dir, data, c)
+}
+
+func saveTorrent(dir string, data []byte, c catalog) error {
 	index, err := json.Marshal(c)
 	if err != nil || os.MkdirAll(dir, 0700) != nil ||
 		writeAtomic(dir, c.Hash+".torrent", data) != nil || writeAtomic(dir, c.Hash+".json", index) != nil {

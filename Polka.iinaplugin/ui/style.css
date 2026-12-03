@@ -200,9 +200,9 @@ button:disabled { cursor: default; }
   white-space: nowrap;
 }
 .shortcuts { display: grid; flex: none; gap: 6px; margin: auto 9px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
-.shortcuts button { display: flex; align-items: center; gap: 8px; color: var(--secondary); font-size: 12px; line-height: 16px; }
+.shortcuts > * { display: flex; align-items: center; gap: 8px; color: var(--secondary); font-size: 12px; line-height: 16px; }
 .shortcuts button:hover { color: var(--text); }
-.shortcuts kbd { width: 30px; padding: 2px 0; border-radius: 4px; background: var(--control); font: 11px/15px var(--mono); }
+.shortcuts kbd { width: 30px; padding: 2px 0; border-radius: 4px; background: var(--control); font: 11px/15px var(--mono); text-align: center; }
 .app:has(.sidebar[hidden]) .workspace { grid-column: 1 / -1; }
 .workspace { grid-area: workspace; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .workspace-scroll { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; }

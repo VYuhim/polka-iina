@@ -541,7 +541,7 @@
       } else {
         showWelcome(
           "Полка пока пуста",
-          "Добавьте папку с видео или файл .torrent.",
+          "Добавьте папку с видео, файл .torrent или magnet-ссылку.",
           "add-to-shelf",
           "Добавить на полку",
         );
@@ -747,6 +747,7 @@
   const addToShelf = () => send("add-to-shelf");
   ui.addToShelfHeader.addEventListener("click", addToShelf);
   byId("add-to-shelf").addEventListener("click", addToShelf);
+  byId("paste-magnet").addEventListener("click", () => send("paste-magnet"));
   ui.retryFolder.addEventListener("click", () => send("refresh"));
   ui.welcomeAction.addEventListener("click", () => {
     if (welcomeCommand) send(welcomeCommand);
@@ -844,6 +845,20 @@
     ui.search.focus();
     ui.search.select();
   }
+  function canPasteCollection(event) {
+    return bridge && !removeTarget && !event.target.isContentEditable && !event.target.closest?.("input, textarea");
+  }
+  // Let WebKit enable Edit → Paste even when the focused element isn't a text field.
+  document.addEventListener("beforepaste", (event) => {
+    if (canPasteCollection(event)) event.preventDefault();
+  });
+  document.addEventListener("paste", (event) => {
+    if (event.defaultPrevented || !canPasteCollection(event)) return;
+    const uri = event.clipboardData?.getData("text/plain").trim();
+    if (!/^magnet:\?/i.test(uri)) return;
+    event.preventDefault();
+    send("paste-magnet", { uri });
+  });
   document.addEventListener("keydown", (event) => {
     if (!removeTarget && bridge && !bridge.nativeChrome && event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.code === "KeyO") {
       event.preventDefault();

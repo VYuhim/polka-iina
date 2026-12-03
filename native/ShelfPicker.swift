@@ -42,34 +42,34 @@ final class ShelfPicker: NSObject, NSApplicationDelegate {
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    let panel = CollectionPicker.makePanel()
+    let chooser = CollectionPicker()
     // The process can be started late or the lease can be revoked during launch.
     guard Date() < startBefore, FileManager.default.fileExists(atPath: lease) else {
       NSApp.terminate(nil)
       return
     }
-    panel.begin { response in self.finish(response, url: panel.url) }
-    panel.center()
+    chooser.panel.begin { response in self.finish(chooser.result(for: response)) }
+    chooser.panel.center()
     NSApp.activate(ignoringOtherApps: true)
     send("ready")
   }
 
-  private func finish(_ response: NSApplication.ModalResponse, url: URL?) {
+  private func finish(_ result: CollectionPicker.Result) {
     defer { NSApp.terminate(nil) }
     guard FileManager.default.fileExists(atPath: lease) else { return }
     if NSApp.isActive { parent.activate(options: []) }
-    guard response == .OK else {
-      send("cancel")
-      return
+    switch result {
+    case .cancelled: send("cancel")
+    case .invalid: send("error")
+    case .picked(let selection):
+      // IINA decodes each stdout chunk separately, so keep the wire ASCII.
+      let encoded = selection.compactMapValues { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) }
+      guard encoded.count == selection.count, let data = try? JSONSerialization.data(withJSONObject: encoded) else {
+        send("error")
+        return
+      }
+      FileHandle.standardOutput.write(data + Data([10]))
     }
-    guard let selection = CollectionPicker.Selection(url),
-          let path = selection.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-          let data = try? JSONSerialization.data(withJSONObject: ["path": path, "kind": selection.kind]) else {
-      send("error")
-      return
-    }
-    // IINA decodes each stdout chunk separately, so keep the wire ASCII.
-    FileHandle.standardOutput.write(data + Data([10]))
   }
 
   private func send(_ line: String) {

@@ -13,7 +13,7 @@ test("на пустой Полке одна кнопка в центре, а в 
   const main = page.getByRole("main");
   await expect(main.getByRole("heading", { name: "Полка пока пуста" })).toBeVisible();
   await expect(main.getByRole("button")).toHaveCount(1);
-  await expect(main.getByText("Добавьте папку с видео или файл .torrent.", { exact: true })).toBeVisible();
+  await expect(main.getByText("Добавьте папку с видео, файл .torrent или magnet-ссылку.", { exact: true })).toBeVisible();
   await expect(page.getByRole("banner").getByRole("button", add)).toBeVisible();
   await main.getByRole("button", add).click();
   expect(await page.evaluate(() => window.commands)).toEqual([command]);

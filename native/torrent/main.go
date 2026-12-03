@@ -54,6 +54,16 @@ func run(args []string) error {
 	if len(args) == 4 && args[0] == "import" {
 		return importTorrent(args[3], args[1], args[2])
 	}
+	if len(args) == 3 && args[0] == "import-magnet" {
+		uri, err := clipboardMagnet()
+		if err != nil {
+			return err
+		}
+		return importMagnet(uri, args[1], args[2])
+	}
+	if len(args) == 4 && args[0] == "import-magnet" {
+		return importMagnet(args[3], args[1], args[2])
+	}
 	if (len(args) == 6 || len(args) == 7 && args[6] == "--audio") && args[0] == "serve" {
 		hash, index, lease := args[3], args[4], args[5]
 		audio := len(args) == 7

@@ -8,7 +8,7 @@ function validBase(value) {
   return Boolean(match && match[0] === value && Number(match[1]) > 0 && Number(match[1]) <= 65535);
 }
 const keyFor = (hash) => `polka-torrent://${hash}`;
-const invalid = () => new Error("Не удалось прочитать список видео. Добавьте торрент-файл заново.");
+const invalid = () => new Error("Не удалось прочитать список видео. Добавьте раздачу заново.");
 
 function readCatalog(file, hash) {
   if (!validHash(hash)) throw invalid();
@@ -139,8 +139,11 @@ function makeTorrentEngine(modulePath, utils, file, onMain) {
   const downloads = createDownloads(binary, metadata, VIDEO_FORMATS, utils, file, onMain);
   return {
     downloads,
-    async importFile(source) {
-      const { hash } = await result(["import", metadata, VIDEO_FORMATS, source], 20000);
+    async importTorrent(source, kind) {
+      const magnet = kind === "magnet";
+      const args = [magnet ? "import-magnet" : "import", metadata, VIDEO_FORMATS];
+      if (source !== undefined) args.push(source);
+      const { hash } = await result(args, magnet ? 100000 : 20000);
       return readCatalog(file, hash);
     },
     clearCache() { return result(["clear-cache", utils.resolvePath("@tmp/")], 10000); },
