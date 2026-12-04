@@ -451,7 +451,21 @@ button:disabled { cursor: default; }
   max-height: calc(100vh - 28px);
 }
 .torrent-search-dialog .search { flex: none; margin-top: 16px; }
-.torrent-search-source { margin-top: 8px; color: var(--secondary); font-size: 12px; }
+.torrent-search-source { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--secondary); font-size: 12px; }
+.torrent-search-source button { flex: none; }
+.torrent-search-source-form label { display: block; margin-top: 16px; color: var(--secondary); }
+.torrent-search-source-form input {
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--control);
+  color: var(--text);
+}
+.torrent-search-source-form [role="alert"]:not(:empty) { margin-top: 8px; color: var(--danger); }
+.torrent-search-source-form [role="status"]:not(:empty) { margin-top: 8px; color: var(--secondary); }
+.torrent-search-source-form .dialog-actions > :first-child { margin-inline-end: auto; }
 .torrent-search-status:not(:empty, .visually-hidden) { margin-top: 16px; color: var(--secondary); }
 .torrent-search-status[data-error] { color: var(--danger); }
 .torrent-sort { align-self: flex-end; flex: none; margin-top: 12px; }
