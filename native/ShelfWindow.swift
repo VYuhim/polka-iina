@@ -24,14 +24,19 @@ final class Mailbox {
 
   func signal(_ line: String) { FileHandle.standardOutput.write(Data((line + "\n").utf8)) }
 
-  func send(_ name: String, _ data: Any = [String: Any]()) {
+  @discardableResult
+  func send(_ name: String, _ data: Any = [String: Any]()) -> Bool {
     do {
       let bytes = try JSONSerialization.data(withJSONObject: ["name": name, "data": data])
       outgoing += 1
       let key = "out-\(outgoing)"
       try bytes.write(to: directory.appendingPathComponent(key), options: .atomic)
       signal(key)
-    } catch { NSLog("Полка: %@", error.localizedDescription) }
+      return true
+    } catch {
+      NSLog("Полка: %@", error.localizedDescription)
+      return false
+    }
   }
 
   private func drain() {
@@ -269,6 +274,8 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
       addToShelf()
     case "paste-magnet":
       if canAddToShelf { mail.send(name, data) }
+    case "import-search-torrent":
+      if !mail.send(name, data) { deliver("torrent-search-import-transport-error", data) }
     default:
       mail.send(name, data)
     }
