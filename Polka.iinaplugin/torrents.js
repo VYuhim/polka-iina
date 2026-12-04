@@ -2,6 +2,7 @@ const { VIDEO_FORMATS, readPreference, videoOrder } = require("./library.js");
 const { createDownloads } = require("./downloads.js");
 
 const dir = "@data/torrents";
+const MAGNET_IMPORT_TIMEOUT = 100_000;
 const validHash = (value) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 function validBase(value) {
   const match = typeof value === "string" && /^http:\/\/127\.0\.0\.1:(\d{1,5})\/[0-9a-f]{32}\/$/.exec(value);
@@ -143,7 +144,7 @@ function makeTorrentEngine(modulePath, utils, file, onMain) {
       const magnet = kind === "magnet";
       const args = [magnet ? "import-magnet" : "import", metadata, VIDEO_FORMATS];
       if (source !== undefined) args.push(source);
-      const { hash } = await result(args, magnet ? 100000 : 20000);
+      const { hash } = await result(args, magnet ? MAGNET_IMPORT_TIMEOUT : 20000);
       return readCatalog(file, hash);
     },
     clearCache() { return result(["clear-cache", utils.resolvePath("@tmp/")], 10000); },
@@ -152,4 +153,4 @@ function makeTorrentEngine(modulePath, utils, file, onMain) {
   };
 }
 
-module.exports = { keyFor, makeTorrentEngine, playlistText, readCatalog, readTorrents, removeMetadata, startupDetails, validBase };
+module.exports = { MAGNET_IMPORT_TIMEOUT, keyFor, makeTorrentEngine, playlistText, readCatalog, readTorrents, removeMetadata, startupDetails, validBase };

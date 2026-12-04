@@ -7,14 +7,14 @@ const { createProgressStore } = require("./progress.js");
 const { createMainQueue } = require("./main-queue.js");
 const { createAudioReader } = require("./audio-reader.js");
 const { AUDIO_CHOICES_PREF, appendAudioTracks, audioTrackIndex, isAudioTrackList, isTrackIndex, readAudioChoices } = require("./audio.js");
-const { makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
+const { MAGNET_IMPORT_TIMEOUT, makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
 const { torrentSearchResults } = require("./torrent-search.js");
 const { DEFAULT_TORRENT_SEARCH_SOURCE, TORRENT_SEARCH_SOURCE_PREF, normalizeTorrentSearchSource } = require("./torrent-search-source.js");
 // The host's module loader resolves the installed (or development-linked)
 // bundle; relative paths in utils.exec are not relative to the plugin.
 const { path: windowModulePath, module: { createShelfWindow } } = __require__("./shelf-window.js");
 const onMain = createMainQueue();
-const shelf = createShelfWindow(handleWindowMessage, refresh, windowModulePath, onMain);
+const shelf = createShelfWindow(handleWindowMessage, refreshOpenedShelf, windowModulePath, onMain);
 const engine = makeTorrentEngine(windowModulePath, utils, file, onMain);
 const readAudioTracks = createAudioReader(windowModulePath, utils, onMain);
 const audioChoices = readAudioChoices(preferences);
@@ -225,6 +225,11 @@ function sendState(batchResult) {
   }
 }
 
+function refreshOpenedShelf() {
+  if (selected === null && collectionOrder.size) selectFolder(collectionOrder.values().next().value);
+  refresh();
+}
+
 function refresh() {
   if (torrents.has(selected) && !purgingTorrents.has(selected)) {
     engine.downloads.command("refresh",{hash:torrents.get(selected).hash}).catch((e)=>notify(e.message));
@@ -372,35 +377,65 @@ function saveTorrents() {
   writePreference(preferences, "torrents", Array.from(torrents.values(), ({ hash }) => hash));
 }
 
-async function importTorrent(source, kind = "torrent") {
+function canPresentSearchImport(attempt) {
+  if (!attempt) return false;
+  const { request, windowSession, documentId, deadline } = attempt;
+  return Number.isSafeInteger(request)
+    && Number.isSafeInteger(windowSession) && windowSession === shelf.readySession()
+    && typeof documentId === "string" && documentId === torrentSearchDocumentId
+    && Number.isSafeInteger(deadline) && Date.now() < deadline;
+}
+
+function postTorrentSearchImport(name, attempt, result = {}) {
+  if (!canPresentSearchImport(attempt)) return;
+  const encoded = encodeURIComponent(JSON.stringify({ ...attempt, ...result }));
+  shelf.postMessage(name, { encoded });
+}
+
+async function importTorrent(source, kind = "torrent", searchAttempt) {
+  const fail = (error) => {
+    if (searchAttempt) postTorrentSearchImport("torrent-search-import-result", searchAttempt, { error });
+    else notify(error);
+  };
   if (kind === "magnet") {
     // The menu item requests the system clipboard; ⌘V supplies its own URI.
     if (source !== undefined && (typeof source !== "string" || !/^magnet:\?/i.test(source))) {
-      notify("Скопируйте полную magnet-ссылку на раздачу.");
+      fail("Скопируйте полную magnet-ссылку на раздачу.");
       return;
     }
   } else if (typeof source !== "string" || !source.startsWith("/") || !/\.torrent$/i.test(source)) {
-    notify("Выберите файл с расширением .torrent.");
+    fail("Выберите файл с расширением .torrent.");
     return;
   }
   // The importer writes by hash before reporting it, so its target is not yet known.
   if (purgingTorrents.size) {
-    notify("Дождитесь удаления загрузок, затем добавьте торрент заново.");
+    fail("Дождитесь удаления загрузок, затем добавьте торрент заново.");
     return;
   }
   if (kind === "torrent") notify("Читаю список файлов раздачи…");
   importingTorrents += 1;
   try {
     const item = await engine.importTorrent(source, kind);
-    const existing = torrents.has(item.key);
+    const existing = torrents.get(item.key);
     torrents.set(item.key, item);
     if (!existing) { collectionOrder.add(item.key); saveOrder(); }
     saveTorrents();
+    if (searchAttempt) {
+      // Publish changes to the library even if the initiating window never receives the result.
+      if (selected === item.key) {
+        if (shelf.isReady()) refresh();
+        else listing = item;
+      } else if (shelf.isReady() && existing?.name !== item.name) {
+        sendState();
+      }
+      postTorrentSearchImport("torrent-search-import-result", searchAttempt, { collection: item.key });
+      return;
+    }
     selectFolder(item.key);
     refresh();
     if (existing && kind === "torrent") notify("Эта раздача уже на Полке. Метаданные обновлены.");
   } catch (error) {
-    notify(error.message || "Не удалось добавить раздачу.");
+    fail(error.message || "Не удалось добавить раздачу.");
   } finally {
     importingTorrents -= 1;
   }
@@ -721,7 +756,7 @@ function handleWindowMessage(name, data = {}) {
   switch (name) {
     case "ready":
       torrentSearchDocumentId = typeof data?.documentId === "string" ? data.documentId : null;
-      refresh();
+      refreshOpenedShelf();
       break;
     case "refresh":
       refresh();
@@ -740,6 +775,24 @@ function handleWindowMessage(name, data = {}) {
       break;
     }
     case "search-torrents": searchTorrents(data); break;
+    case "import-search-torrent": {
+      const { request, windowSession, documentId, deadline, uri } = data;
+      const attempt = { request, windowSession, documentId, deadline };
+      if (!canPresentSearchImport(attempt)) break;
+      if (deadline - Date.now() < MAGNET_IMPORT_TIMEOUT) {
+        postTorrentSearchImport("torrent-search-import-result", attempt, {
+          error: "Запрос на добавление пришёл слишком поздно. Попробуйте ещё раз.",
+        });
+      } else {
+        // The window can close once this acknowledgement is visible.
+        try {
+          postTorrentSearchImport("torrent-search-import-accepted", attempt);
+        } finally {
+          importTorrent(uri ?? "", "magnet", attempt);
+        }
+      }
+      break;
+    }
     case "collection-picker-error": notify("Не удалось выбрать папку или торрент-файл."); break;
     case "cancel-start": cancelStart(); break;
     case "resume-downloads":
@@ -754,6 +807,7 @@ function handleWindowMessage(name, data = {}) {
     case "window-closing": if (!starting?.handedOff) cancelStart(); break;
     case "select":
       if (!collectionOrder.has(data.path)) return;
+      if (data.searchAttempt !== undefined && !canPresentSearchImport(data.searchAttempt)) return;
       selectFolder(data.path);
       refresh();
       break;

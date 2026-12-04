@@ -83,19 +83,22 @@ class TorrentSearchResults {
   }
 }
 
-async function openResults(page, data) {
+async function openResults(page, data, options) {
   const search = new TorrentSearchResults(page);
   const start = new Date("2026-03-01T12:00:00Z");
+  const pausedAt = start.getTime() + 60_000;
   await page.setViewportSize({ width: 420, height: 568 });
   await page.clock.install({ time: start });
   const requests = [];
   const host = await openPluginWindow(page, {
+    ...options,
+    now: () => pausedAt,
     async httpGet(url, { params }) {
       requests.push({ url, ...params });
       return { statusCode: 200, data };
     },
   });
-  await page.clock.pauseAt(new Date(start.getTime() + 60_000));
+  await page.clock.pauseAt(pausedAt);
   await search.search(page);
   return { search, requests, host };
 }
@@ -103,6 +106,29 @@ async function openResults(page, data) {
 const rowA = /Бак — первое издание.*1 ГиБ · Раздающих: 12 · first/;
 const rowB = /Бак.*3 ГиБ · Раздающих: 9 · tracker-b/;
 const rowC = /Бак.*2 ГиБ · Раздающих: 3 · tracker-c/;
+
+test("после сортировки «Добавить» передаёт исходный magnet выбранной одноимённой строки", async ({ page }) => {
+  const uri = `${releaseC.magnet}&dn=Same+name&tr=https%3a%2f%2ftracker.example%2fannounce`;
+  const hash = "c".repeat(40);
+  const duplicate = { ...releaseC, size: 4 * gib, magnet: `${releaseC.magnet}&tr=https%3A%2F%2Fduplicate.example%2Fannounce` };
+  const { search, host } = await openResults(page, [releaseB, { ...releaseC, magnet: uri }, duplicate, releaseA], {
+    importCatalog: () => ({ hash, name: "Выбранная раздача", videos: [{ index: 0, title: "01", section: "" }] }),
+  });
+  await expect(search.rows).toHaveText([rowA, rowB, rowC]);
+  await search.sortButton("По раздающим").click();
+  await search.sortOption("По размеру").click();
+  await expect(search.rows).toHaveText([rowB, rowC, rowA]);
+  const add = search.dialog.getByRole("button", { name: "Добавить: Бак · 2 ГиБ · Раздающих: 3 · tracker-c", exact: true });
+  await expect(search.dialog.getByRole("button", { name: "Добавить: Бак · 3 ГиБ · Раздающих: 9 · tracker-b", exact: true })).toBeVisible();
+  await expect(add).toBeVisible();
+  await expect(add).toHaveText("Добавить");
+  await add.click();
+
+  await expect.poll(() => host.torrentImports.map(({ args }) => [args[0], args[3]])).toEqual([["import-magnet", uri]]);
+  await expect(search.dialog).toBeHidden();
+  await expect(page.getByRole("button", { name: "Выбрать коллекцию: Выбранная раздача" })).toBeFocused();
+  await expect.poll(() => host.savedPreferences().selectedFolder).toBe(`polka-torrent://${hash}`);
+});
 
 test("разные записи v1 info hash оставляют первого из лидеров и две одноимённые раздачи", async ({ page }) => {
   const [firstLeader, secondLeader, fewerSeeds] = releases;

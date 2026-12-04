@@ -448,7 +448,9 @@ button:disabled { cursor: default; }
   display: flex;
   flex-direction: column;
   width: min(100%, 520px);
+  min-width: 0;
   max-height: calc(100vh - 28px);
+  margin: 0;
 }
 .torrent-search-dialog .search { flex: none; margin-top: 16px; }
 .torrent-search-source { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--secondary); font-size: 12px; }
@@ -468,10 +470,29 @@ button:disabled { cursor: default; }
 .torrent-search-source-form .dialog-actions > :first-child { margin-inline-end: auto; }
 .torrent-search-status:not(:empty, .visually-hidden) { margin-top: 16px; color: var(--secondary); }
 .torrent-search-status[data-error] { color: var(--danger); }
+.torrent-search-status[data-importing] { display: flex; align-items: center; gap: 8px; }
+.torrent-search-status[data-importing]::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: torrent-import-spin .8s linear infinite;
+}
+@keyframes torrent-import-spin { to { transform: rotate(1turn); } }
 .torrent-sort { align-self: flex-end; flex: none; margin-top: 12px; }
 .torrent-search-results { margin: 12px 0 0; padding: 0; overflow: auto; list-style: none; }
 .torrent-search-results:focus-visible { outline-offset: -2px; }
-.torrent-search-result { padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.torrent-search-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--line);
+}
 .torrent-search-result p { margin-top: 3px; color: var(--secondary); font-size: 12px; }
 
 @media (max-width: 620px) {
