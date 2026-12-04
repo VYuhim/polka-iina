@@ -8,14 +8,15 @@ const { replyFromShelfPicker } = require("../fixtures/shelf-picker.cjs");
 
 async function openPluginWindow(page, {
   media = {}, collectionPick, saved = {}, catalogs = {}, jobs = {}, nativeChrome = false, readAudio,
-  serveAudio, playbackBase, runProcess, dataRoot, audioGate, importCatalog, replyToEngine, player,
+  serveAudio, playbackBase, runProcess, dataRoot, audioGate, importCatalog, replyToEngine, player, httpGet,
 }) {
   const root = path.resolve("Polka.iinaplugin");
   const receivers = new Map(), playerReceivers = new Map(), menuItems = new Map(), timers = [];
   const prefs = new Map(Object.entries({ libraryVersion: 2, ...saved }).map(([k, v]) => [k, JSON.stringify(v)]));
   const files = new Map(Object.entries(catalogs).map(([k, v]) => [k, JSON.stringify(v)]));
   let synced = new Map(prefs);
-  const observed = { reads: [], engineCommands: [], torrentImports: [], players: [], playerMessages: [], pickerRuns: 0, prefs, files,
+  const observed = { reads: [], engineCommands: [], torrentImports: [], players: [], playerMessages: [], windowMessages: [],
+    pickerRuns: 0, prefs, files,
     savedPreferences: () => Object.fromEntries(Array.from(synced, ([key, value]) => [key, JSON.parse(value)])),
     sendPlayerMessage: (name, data) => playerReceivers.get(name)(structuredClone(data)),
   };
@@ -33,10 +34,12 @@ async function openPluginWindow(page, {
       if (page.isClosed() || error.message === "page.evaluate: Test ended.") return;
       throw error;
     }
+    observed.windowMessages.push({ name, data });
     if (name === "state") observed.state = JSON.parse(decodeURIComponent(data.encoded));
   }
   const iina = {
     console,
+    http: { get: httpGet },
     preferences: { get: k => prefs.get(k), set: (k, v) => prefs.set(k, v), sync() { synced = new Map(prefs); } },
     global: {
       onMessage(name, receive) {

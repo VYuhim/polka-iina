@@ -8,6 +8,7 @@ const { createMainQueue } = require("./main-queue.js");
 const { createAudioReader } = require("./audio-reader.js");
 const { AUDIO_CHOICES_PREF, appendAudioTracks, audioTrackIndex, isAudioTrackList, isTrackIndex, readAudioChoices } = require("./audio.js");
 const { makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
+const { torrentSearchResults } = require("./torrent-search.js");
 // The host's module loader resolves the installed (or development-linked)
 // bundle; relative paths in utils.exec are not relative to the plugin.
 const { path: windowModulePath, module: { createShelfWindow } } = __require__("./shelf-window.js");
@@ -21,6 +22,8 @@ const audioReads = new Map();
 const purgingTorrents = new Set();
 const PURGE_IN_PROGRESS = "Дождитесь удаления загрузок этой раздачи.";
 let importingTorrents = 0;
+const torrentSearchSource = "https://jac.red";
+let torrentSearchDocumentId = null;
 
 function saveAudioChoice(key, choice) {
   // selectedIndex identifies a row in the saved list, never a track number in IINA.
@@ -198,6 +201,7 @@ function sendState(batchResult) {
     limited: listing.limited,
     batchResult,
     restoreSearch,
+    torrentSearch: { source: torrentSearchSource, windowSession: shelf.readySession(), documentId: torrentSearchDocumentId },
   };
 
   // Transport file-derived strings as data, not as part of the host's WebView script.
@@ -233,6 +237,28 @@ function refresh() {
 function notify(text) {
   if (shelf.isReady()) shelf.postMessage("notice", { encoded: encodeURIComponent(text) });
   else pendingNotice = text;
+}
+
+async function searchTorrents({ request, windowSession, query, source }) {
+  if (!Number.isSafeInteger(request) || windowSession === null || windowSession !== shelf.readySession()
+    || source !== torrentSearchSource || typeof query !== "string" || !query.trim()) return;
+
+  let result;
+  try {
+    const response = await iina.http.get(`${torrentSearchSource}/api/v1.0/torrents`, {
+      params: { search: query.trim(), sort: "sid" },
+    });
+    result = Array.isArray(response?.data) && response.statusCode === 200
+      ? { torrents: torrentSearchResults(response.data) }
+      : { error: "failed" };
+  } catch (error) {
+    result = { error: error?.statusCode === 429 ? "rate-limit" : "failed" };
+  }
+  onMain(() => {
+    if (windowSession !== shelf.readySession()) return;
+    const encoded = encodeURIComponent(JSON.stringify({ request, windowSession, source, ...result }));
+    shelf.postMessage("torrent-search-result", { encoded });
+  });
 }
 
 async function openAudioMenu(key, { retry = false } = {}) {
@@ -653,7 +679,10 @@ players.onMessage("shelf-resume-downloads", ({session}) => {
 
 function handleWindowMessage(name, data = {}) {
   switch (name) {
-    case "ready": refresh(); break;
+    case "ready":
+      torrentSearchDocumentId = typeof data?.documentId === "string" ? data.documentId : null;
+      refresh();
+      break;
     case "refresh":
       refresh();
       if (selected && !listing.error) notify(`Список обновлён. Видео: ${listing.videos.length}.`);
@@ -664,6 +693,7 @@ function handleWindowMessage(name, data = {}) {
       break;
     case "paste-magnet": importTorrent(data.uri, "magnet"); break;
     case "open-torrent-search": shelf.postMessage("open-torrent-search", { request: data.request }); break;
+    case "search-torrents": searchTorrents(data); break;
     case "collection-picker-error": notify("Не удалось выбрать папку или торрент-файл."); break;
     case "cancel-start": cancelStart(); break;
     case "resume-downloads":

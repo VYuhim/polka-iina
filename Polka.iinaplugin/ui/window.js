@@ -62,6 +62,10 @@
     noVideosCopy: byId("no-videos-copy"),
     torrentSearchOverlay: byId("torrent-search-overlay"),
     torrentQuery: byId("torrent-query"),
+    clearTorrentQuery: byId("clear-torrent-query"),
+    torrentSearchSource: byId("torrent-search-source"),
+    torrentSearchStatus: byId("torrent-search-status"),
+    torrentSearchResults: byId("torrent-search-results"),
     closeTorrentSearch: byId("close-torrent-search"),
     removeOverlay: byId("remove-overlay"),
     removeName: byId("remove-name"),
@@ -109,6 +113,11 @@
   let removeTarget = null;
   let torrentSearchReturnFocus = null;
   let pendingTorrentSearchOpen = null;
+  const torrentSearchDocumentId = crypto.getRandomValues(new Uint32Array(4)).join("-");
+  let torrentSearchContext = null;
+  let torrentSearchTimer;
+  let torrentSearchRequest = null;
+  let torrentSearchRows = [];
   let welcomeCommand = null;
   let noticeUndo = null;
   let nextRequest = 0;
@@ -610,6 +619,7 @@
     const activeEpisode = active?.closest(".episode-row")?.dataset.id;
     const oldPath = collection?.path;
     state = next;
+    updateTorrentSearchSource(next.torrentSearch);
     if (next.appearance === "light" || next.appearance === "dark") {
       document.documentElement.dataset.appearance = next.appearance;
     }
@@ -732,6 +742,7 @@
       torrentSearchReturnFocus = document.activeElement;
       ui.torrentQuery.value = "";
       ui.torrentSearchOverlay.hidden = false;
+      updateTorrentSearch();
       ui.torrentQuery.focus();
       ui.app.setAttribute("inert", "");
       ui.app.setAttribute("aria-hidden", "true");
@@ -746,6 +757,7 @@
     ui.app.removeAttribute("aria-hidden");
     ui.torrentSearchOverlay.hidden = true;
     ui.torrentQuery.value = "";
+    updateTorrentSearch();
     if (torrentSearchReturnFocus !== document.body && torrentSearchReturnFocus?.getClientRects().length) {
       torrentSearchReturnFocus.focus({ preventScroll: true });
     } else focusContent();
@@ -755,6 +767,93 @@
 
   function reportTorrentSearchVisibility() {
     if (bridge.nativeChrome) send("torrent-search-visibility", { visible: !ui.torrentSearchOverlay.hidden });
+  }
+
+  function updateTorrentSearchSource(context) {
+    // A snapshot queued before this document's ready can still reach this WebView.
+    if (context?.documentId !== torrentSearchDocumentId) return;
+    const previous = torrentSearchContext;
+    torrentSearchContext = context;
+    if (context.source === previous?.source && context.windowSession === previous?.windowSession) return;
+    ui.torrentSearchSource.textContent = context.source ? `Источник: ${context.source}` : "";
+    if (!ui.torrentSearchOverlay.hidden) updateTorrentSearch();
+  }
+
+  function showTorrentSearchStatus(text, kind) {
+    ui.torrentSearchStatus.classList.toggle("visually-hidden", kind === "announcement");
+    ui.torrentSearchStatus.toggleAttribute("data-error", kind === "error");
+    ui.torrentSearchStatus.textContent = text;
+  }
+
+  function updateTorrentSearch() {
+    clearTimeout(torrentSearchTimer);
+    torrentSearchRequest = null;
+    torrentSearchRows = [];
+    renderTorrentSearchResults();
+    showTorrentSearchStatus("");
+    ui.clearTorrentQuery.hidden = !ui.torrentQuery.value;
+
+    const query = ui.torrentQuery.value.trim();
+    const { source, windowSession } = torrentSearchContext ?? {};
+    if (ui.torrentSearchOverlay.hidden || !query || !source || !Number.isSafeInteger(windowSession)) return;
+    const request = ++nextRequest;
+    torrentSearchRequest = request;
+    torrentSearchTimer = setTimeout(() => {
+      showTorrentSearchStatus("Ищем раздачи…");
+      if (!send("search-torrents", { request, windowSession, query, source })) {
+        showTorrentSearchStatus("Не удалось выполнить поиск.", "error");
+      }
+    }, 500);
+  }
+
+  function receiveTorrentSearchResult(message) {
+    const { request, windowSession, source, torrents, error } = JSON.parse(decode(message));
+    if (ui.torrentSearchOverlay.hidden || request !== torrentSearchRequest
+      || windowSession !== torrentSearchContext?.windowSession || source !== torrentSearchContext?.source) return;
+
+    if (error) {
+      showTorrentSearchStatus(error === "rate-limit"
+        ? "Сервер ограничил число запросов. Попробуйте позже."
+        : "Не удалось выполнить поиск. Попробуйте позже.", "error");
+      return;
+    }
+    torrentSearchRows = torrents;
+    renderTorrentSearchResults();
+    if (torrentSearchRows.length) {
+      showTorrentSearchStatus(`Найдено раздач: ${formatCount.format(torrentSearchRows.length)}`, "announcement");
+    } else {
+      showTorrentSearchStatus("Раздачи не найдены.");
+    }
+  }
+
+  function formatTorrentSize(bytes) {
+    if (bytes === null) return "Размер неизвестен";
+    const units = ["Б", "КиБ", "МиБ", "ГиБ", "ТиБ"];
+    let unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) {
+      bytes /= 1024;
+      unit++;
+    }
+    return `${bytes.toLocaleString("ru", { maximumFractionDigits: 2 })} ${units[unit]}`;
+  }
+
+  function renderTorrentSearchResults() {
+    const rows = document.createDocumentFragment();
+    for (const { title, size, sid, tracker } of torrentSearchRows) {
+      const row = document.createElement("li");
+      row.className = "torrent-search-result";
+      const name = document.createElement("strong");
+      name.dir = "auto";
+      name.textContent = title;
+      const details = document.createElement("p");
+      const seeds = sid === null ? "—" : formatCount.format(sid);
+      details.textContent = `${formatTorrentSize(size)} · Раздающих: ${seeds} · ${tracker ?? "Трекер не указан"}`;
+      row.append(name, details);
+      rows.append(row);
+    }
+    ui.torrentSearchResults.replaceChildren(rows);
+    ui.torrentSearchResults.scrollTop = 0;
+    ui.torrentSearchResults.hidden = !torrentSearchRows.length;
   }
 
   function openRemove(op="remove", id) {
@@ -879,6 +978,12 @@
   ui.clearSearch.addEventListener("click", clearSearch);
   ui.resetSearch.addEventListener("click", clearSearch);
 
+  ui.torrentQuery.addEventListener("input", updateTorrentSearch);
+  ui.clearTorrentQuery.addEventListener("click", () => {
+    ui.torrentQuery.focus();
+    ui.torrentQuery.value = "";
+    updateTorrentSearch();
+  });
   ui.closeTorrentSearch.addEventListener("click", closeTorrentSearch);
   ui.torrentSearchOverlay.addEventListener("click", (event) => {
     if (event.target === ui.torrentSearchOverlay) closeTorrentSearch();
@@ -889,8 +994,13 @@
       event.preventDefault();
       closeTorrentSearch();
     } else if (event.key === "Tab") {
+      // WebKit can skip buttons in its default tab order.
+      const focusable = [...ui.torrentSearchOverlay.querySelectorAll("input, button, [tabindex='0']")]
+        .filter((element) => !element.disabled && element.getClientRects().length);
+      if (event.shiftKey) focusable.reverse();
+      const index = focusable.indexOf(document.activeElement);
       event.preventDefault();
-      (document.activeElement === ui.torrentQuery ? ui.closeTorrentSearch : ui.torrentQuery).focus();
+      focusable[(index + 1) % focusable.length]?.focus();
     }
   });
   ui.cancelRemove.addEventListener("click", closeRemove);
@@ -964,6 +1074,7 @@
       bridge.onMessage("focus-search", focusSearch);
       bridge.onMessage("open-torrent-search", openTorrentSearch);
       bridge.onMessage("close-torrent-search", closeTorrentSearch);
+      bridge.onMessage("torrent-search-result", receiveTorrentSearchResult);
       bridge.onMessage("state", receiveState);
       bridge.onMessage("torrent-startup", (message) => renderStartup(JSON.parse(decode(message))));
       bridge.onMessage("notice", (message) => {
@@ -978,7 +1089,7 @@
       return;
     }
     ui.addToShelfHeader.disabled = false;
-    if (!send("ready")) showLoadError();
+    if (!send("ready", { documentId: torrentSearchDocumentId })) showLoadError();
   }
 
   if (window.iina || document.readyState === "complete") connect();

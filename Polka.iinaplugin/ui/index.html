@@ -313,7 +313,13 @@
         <label class="visually-hidden" for="torrent-query">Название фильма или сериала</label>
         <svg class="icon search-icon" aria-hidden="true"><use href="#icon-search"></use></svg>
         <input class="search-input" id="torrent-query" type="search" placeholder="Название фильма или сериала" autocomplete="off" spellcheck="false">
+        <button class="icon-button clear-search" id="clear-torrent-query" type="button" aria-label="Очистить поиск" title="Очистить поиск" hidden>
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-close"></use></svg>
+        </button>
       </div>
+      <p class="torrent-search-source" id="torrent-search-source"></p>
+      <p class="torrent-search-status" id="torrent-search-status" role="status"></p>
+      <ul class="torrent-search-results" id="torrent-search-results" role="list" aria-label="Результаты поиска" tabindex="0" hidden></ul>
       <div class="dialog-actions">
         <button class="button tool-button" id="close-torrent-search" type="button">Закрыть</button>
       </div>

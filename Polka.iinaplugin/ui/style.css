@@ -444,8 +444,20 @@ button:disabled { cursor: default; }
 .dialog-path { margin-top: 4px; max-height: 3em; overflow: auto; color: var(--secondary); font-size: 12px; line-height: 16px; }
 .dialog-description { margin-top: 16px; color: var(--secondary); }
 .dialog-actions { flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-top: 16px; }
-.torrent-search-dialog { width: min(100%, 520px); }
-.torrent-search-dialog .search { margin-top: 16px; }
+.torrent-search-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 520px);
+  max-height: calc(100vh - 28px);
+}
+.torrent-search-dialog .search { flex: none; margin-top: 16px; }
+.torrent-search-source { margin-top: 8px; color: var(--secondary); font-size: 12px; }
+.torrent-search-status:not(:empty, .visually-hidden) { margin-top: 16px; color: var(--secondary); }
+.torrent-search-status[data-error] { color: var(--danger); }
+.torrent-search-results { margin: 12px 0 0; padding: 0; overflow: auto; list-style: none; }
+.torrent-search-results:focus-visible { outline-offset: -2px; }
+.torrent-search-result { padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.torrent-search-result p { margin-top: 3px; color: var(--secondary); font-size: 12px; }
 
 @media (max-width: 620px) {
   :root { --gutter: 16px; }

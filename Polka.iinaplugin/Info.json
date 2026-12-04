@@ -8,7 +8,8 @@
   },
   "entry": "player.js",
   "globalEntry": "global.js",
-  "permissions": ["file-system", "video-overlay", "show-osd"],
+  "permissions": ["file-system", "video-overlay", "show-osd", "network-request"],
+  "allowedDomains": ["*"],
   "preferenceDefaults": {
     "folders": "[]",
     "torrents": "[]",

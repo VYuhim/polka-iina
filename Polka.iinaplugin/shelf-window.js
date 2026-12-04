@@ -8,6 +8,8 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
   const binary = `${sourcePath.slice(0, sourcePath.lastIndexOf("/"))}/ShelfWindow.app/Contents/MacOS/ShelfWindow`;
   const picker = createCollectionPicker(sourcePath, onMain, () => fallback.isOpen(), onMessage);
   let session = null;
+  // A new document can reuse search request IDs in the same window.
+  let windowSession = 0;
   let fallbackMounted = false;
   let fallbackReady = false;
 
@@ -17,11 +19,14 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
       fallback.loadFile("ui/index.html");
       fallback.setProperty({ title: "Медиатека", resizable: true });
       fallback.setFrame(840, 568, null, null);
-      for (const name of ["ready", "refresh", "add-to-shelf", "paste-magnet", "open-torrent-search", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
+      for (const name of ["ready", "refresh", "add-to-shelf", "paste-magnet", "open-torrent-search", "search-torrents", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
         // Native input already enters through queued stdout. The fallback must
         // share that order with player reports before it changes or reads state.
         fallback.onMessage(name, (data) => onMain(() => {
-          if (name === "ready") fallbackReady = true;
+          if (name === "ready") {
+            windowSession++;
+            fallbackReady = true;
+          }
           if (name === "add-to-shelf") picker.open();
           else onMessage(name, data);
         }));
@@ -34,7 +39,10 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
   function openFallback() {
     // A manual close followed by a reopen can happen between visibility polls.
     const wasClosed = !fallback.isOpen();
-    if (wasClosed) picker.revoke();
+    if (wasClosed) {
+      windowSession++;
+      picker.revoke();
+    }
     fallback.open();
     if (fallbackReady) {
       if (wasClosed) fallback.postMessage("close-torrent-search", {});
@@ -69,6 +77,7 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
         const value = JSON.parse(file.read(path));
         file.delete(path);
         if (value.name === "ready") {
+          windowSession++;
           s.ready = true;
           clearTimeout(s.handshake);
         }
@@ -118,9 +127,14 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
     }
   }
 
+  function isReady() {
+    return fallbackMounted ? fallbackReady && fallback.isOpen() : Boolean(session?.ready && !session.closing);
+  }
+
   return {
     open,
-    isReady() { return fallbackMounted ? fallbackReady && fallback.isOpen() : Boolean(session?.ready && !session.closing); },
+    isReady,
+    readySession() { return isReady() ? windowSession : null; },
     isOpen() { return fallbackMounted ? fallback.isOpen() : session !== null && !session.closing; },
     close() {
       if (fallbackMounted) {
