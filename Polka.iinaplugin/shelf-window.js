@@ -19,7 +19,7 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
       fallback.loadFile("ui/index.html");
       fallback.setProperty({ title: "Медиатека", resizable: true });
       fallback.setFrame(840, 568, null, null);
-      for (const name of ["ready", "refresh", "add-to-shelf", "paste-magnet", "open-torrent-search", "search-torrents", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
+      for (const name of ["ready", "refresh", "add-to-shelf", "paste-magnet", "open-torrent-search", "search-torrents", "save-torrent-search-source", "request-torrent-search-state", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
         // Native input already enters through queued stdout. The fallback must
         // share that order with player reports before it changes or reads state.
         fallback.onMessage(name, (data) => onMain(() => {
@@ -74,14 +74,29 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
         finished(s, null);
       } else if (/^out-\d+$/.test(line) && !s.closing) {
         const path = `${s.dir}/${line}`;
-        const value = JSON.parse(file.read(path));
-        file.delete(path);
-        if (value.name === "ready") {
-          windowSession++;
-          s.ready = true;
-          clearTimeout(s.handshake);
+        // Swift can remove the mailbox before this chunk (including "closed")
+        // is processed, or while an outgoing message is being read.
+        if (!file.exists(path)) continue;
+        let value;
+        try {
+          value = JSON.parse(file.read(path));
+          file.delete(path);
+        } catch (error) {
+          if (error instanceof SyntaxError || file.exists(path)) {
+            iina.console.error(`Не удалось прочитать сообщение окна Полки (${line}): ${error}`);
+          }
+          continue;
         }
-        onMessage(value.name, value.data);
+        try {
+          if (value.name === "ready") {
+            windowSession++;
+            s.ready = true;
+            clearTimeout(s.handshake);
+          }
+          onMessage(value.name, value.data);
+        } catch (error) {
+          iina.console.error(`Не удалось обработать сообщение окна Полки (${line}): ${error}`);
+        }
       }
     }
   }

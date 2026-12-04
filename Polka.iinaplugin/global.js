@@ -9,6 +9,7 @@ const { createAudioReader } = require("./audio-reader.js");
 const { AUDIO_CHOICES_PREF, appendAudioTracks, audioTrackIndex, isAudioTrackList, isTrackIndex, readAudioChoices } = require("./audio.js");
 const { makeTorrentEngine, readTorrents, removeMetadata, startupDetails } = require("./torrents.js");
 const { torrentSearchResults } = require("./torrent-search.js");
+const { DEFAULT_TORRENT_SEARCH_SOURCE, TORRENT_SEARCH_SOURCE_PREF, normalizeTorrentSearchSource } = require("./torrent-search-source.js");
 // The host's module loader resolves the installed (or development-linked)
 // bundle; relative paths in utils.exec are not relative to the plugin.
 const { path: windowModulePath, module: { createShelfWindow } } = __require__("./shelf-window.js");
@@ -22,7 +23,9 @@ const audioReads = new Map();
 const purgingTorrents = new Set();
 const PURGE_IN_PROGRESS = "Дождитесь удаления загрузок этой раздачи.";
 let importingTorrents = 0;
-const torrentSearchSource = "https://jac.red";
+let torrentSearchSource = normalizeTorrentSearchSource(readPreference(preferences, TORRENT_SEARCH_SOURCE_PREF, null))
+  ?? DEFAULT_TORRENT_SEARCH_SOURCE;
+let torrentSearchSourceGeneration = 0;
 let torrentSearchDocumentId = null;
 
 function saveAudioChoice(key, choice) {
@@ -180,6 +183,15 @@ function selectFolder(path) {
   writePreference(preferences, "selectedFolder", selected);
 }
 
+function getTorrentSearchContext() {
+  return {
+    source: torrentSearchSource,
+    windowSession: shelf.readySession(),
+    documentId: torrentSearchDocumentId,
+    generation: torrentSearchSourceGeneration,
+  };
+}
+
 function sendState(batchResult) {
   const episodes = listing.videos.map(({ id, title, section, path }) => ({
     id, title, section, progress: progress.get(path),
@@ -201,7 +213,7 @@ function sendState(batchResult) {
     limited: listing.limited,
     batchResult,
     restoreSearch,
-    torrentSearch: { source: torrentSearchSource, windowSession: shelf.readySession(), documentId: torrentSearchDocumentId },
+    torrentSearch: { ...getTorrentSearchContext(), defaultSource: DEFAULT_TORRENT_SEARCH_SOURCE },
   };
 
   // Transport file-derived strings as data, not as part of the host's WebView script.
@@ -239,14 +251,41 @@ function notify(text) {
   else pendingNotice = text;
 }
 
-async function searchTorrents({ request, windowSession, query, source }) {
-  if (!Number.isSafeInteger(request) || windowSession === null || windowSession !== shelf.readySession()
-    || source !== torrentSearchSource || typeof query !== "string" || !query.trim()) return;
+function saveTorrentSearchSource(data) {
+  const { request, windowSession, documentId, address } = data ?? {};
+  if (!Number.isSafeInteger(request) || !Number.isSafeInteger(windowSession) || windowSession !== shelf.readySession()
+    || typeof documentId !== "string" || documentId !== torrentSearchDocumentId) return;
 
+  const source = normalizeTorrentSearchSource(address);
+  let error;
+  if (!source) error = "invalid-address";
+  else if (source !== torrentSearchSource) {
+    try {
+      writePreference(preferences, TORRENT_SEARCH_SOURCE_PREF, source);
+      torrentSearchSource = source;
+      torrentSearchSourceGeneration++;
+    } catch (reason) {
+      iina.console.warn(`Не удалось сохранить адрес JacRed: ${reason}`);
+      error = "save-failed";
+    }
+  }
+  const result = error ? { error } : { source: torrentSearchSource, generation: torrentSearchSourceGeneration };
+  const encoded = encodeURIComponent(JSON.stringify({ request, windowSession, ...result }));
+  shelf.postMessage("torrent-search-source-saved", { encoded });
+}
+
+async function searchTorrents(data) {
+  const { request, windowSession, query, source } = data ?? {};
+  const confirmedSource = torrentSearchSource;
+  const search = typeof query === "string" ? query.trim() : "";
+  if (!Number.isSafeInteger(request) || !Number.isSafeInteger(windowSession) || windowSession !== shelf.readySession()
+    || source !== confirmedSource || !search) return;
+
+  const generation = torrentSearchSourceGeneration;
   let result;
   try {
-    const response = await iina.http.get(`${torrentSearchSource}/api/v1.0/torrents`, {
-      params: { search: query.trim(), sort: "sid" },
+    const response = await iina.http.get(`${confirmedSource}/api/v1.0/torrents`, {
+      params: { search, sort: "sid" },
     });
     result = Array.isArray(response?.data) && response.statusCode === 200
       ? { torrents: torrentSearchResults(response.data) }
@@ -255,8 +294,9 @@ async function searchTorrents({ request, windowSession, query, source }) {
     result = { error: error?.statusCode === 429 ? "rate-limit" : "failed" };
   }
   onMain(() => {
-    if (windowSession !== shelf.readySession()) return;
-    const encoded = encodeURIComponent(JSON.stringify({ request, windowSession, source, ...result }));
+    // The address can be switched away and back while this request is in flight.
+    if (generation !== torrentSearchSourceGeneration || windowSession !== shelf.readySession()) return;
+    const encoded = encodeURIComponent(JSON.stringify({ request, windowSession, source: confirmedSource, ...result }));
     shelf.postMessage("torrent-search-result", { encoded });
   });
 }
@@ -693,6 +733,12 @@ function handleWindowMessage(name, data = {}) {
       break;
     case "paste-magnet": importTorrent(data.uri, "magnet"); break;
     case "open-torrent-search": shelf.postMessage("open-torrent-search", { request: data.request }); break;
+    case "save-torrent-search-source": saveTorrentSearchSource(data); break;
+    case "request-torrent-search-state": {
+      const encoded = encodeURIComponent(JSON.stringify(getTorrentSearchContext()));
+      shelf.postMessage("torrent-search-state", { encoded });
+      break;
+    }
     case "search-torrents": searchTorrents(data); break;
     case "collection-picker-error": notify("Не удалось выбрать папку или торрент-файл."); break;
     case "cancel-start": cancelStart(); break;

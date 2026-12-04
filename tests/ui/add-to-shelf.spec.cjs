@@ -178,7 +178,7 @@ test("вставка magnet при фокусе на «Закрыть» сохр
   const dialog = searchDialog(page);
   const close = dialog.getByRole("button", { name: "Закрыть" });
   await expect(dialog.getByRole("searchbox")).toBeFocused();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
   await expect(close).toBeFocused();
   expect(await page.evaluate(pasteFromClipboard, magnet)).toBe(true);
 

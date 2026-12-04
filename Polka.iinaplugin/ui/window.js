@@ -64,6 +64,15 @@
     torrentQuery: byId("torrent-query"),
     clearTorrentQuery: byId("clear-torrent-query"),
     torrentSearchSource: byId("torrent-search-source"),
+    editTorrentSearchSource: byId("edit-torrent-search-source"),
+    torrentSearchSourceOverlay: byId("torrent-search-source-overlay"),
+    torrentSearchSourceForm: byId("torrent-search-source-form"),
+    torrentSearchAddress: byId("torrent-search-address"),
+    torrentSearchSourceSaving: byId("torrent-search-source-saving"),
+    torrentSearchSourceError: byId("torrent-search-source-error"),
+    resetTorrentSearchSource: byId("reset-torrent-search-source"),
+    cancelTorrentSearchSource: byId("cancel-torrent-search-source"),
+    saveTorrentSearchSource: byId("save-torrent-search-source"),
     torrentSearchStatus: byId("torrent-search-status"),
     torrentSearchResults: byId("torrent-search-results"),
     closeTorrentSearch: byId("close-torrent-search"),
@@ -75,6 +84,7 @@
   };
 
   const formatCount = new Intl.NumberFormat("ru-RU");
+  const TORRENT_SEARCH_SOURCE_SAVE_TIMEOUT = 5000;
   const folderButtons = new Map();
   const addMenu = createPopupMenu(byId("add-menu"), addToShelfAction);
   addMenu.bindTrigger(ui.addToShelfHeader);
@@ -115,6 +125,8 @@
   let pendingTorrentSearchOpen = null;
   const torrentSearchDocumentId = crypto.getRandomValues(new Uint32Array(4)).join("-");
   let torrentSearchContext = null;
+  let pendingTorrentSearchSourceSave = null;
+  let torrentSearchSourceSaveTimer;
   let torrentSearchTimer;
   let torrentSearchRequest = null;
   let torrentSearchRows = [];
@@ -756,6 +768,7 @@
     ui.app.removeAttribute("inert");
     ui.app.removeAttribute("aria-hidden");
     ui.torrentSearchOverlay.hidden = true;
+    closeTorrentSearchSourceEditor();
     ui.torrentQuery.value = "";
     updateTorrentSearch();
     if (torrentSearchReturnFocus !== document.body && torrentSearchReturnFocus?.getClientRects().length) {
@@ -772,11 +785,95 @@
   function updateTorrentSearchSource(context) {
     // A snapshot queued before this document's ready can still reach this WebView.
     if (context?.documentId !== torrentSearchDocumentId) return;
+    const { source, windowSession, generation } = context;
+    if (!Number.isSafeInteger(windowSession) || !Number.isSafeInteger(generation)) return;
     const previous = torrentSearchContext;
-    torrentSearchContext = context;
-    if (context.source === previous?.source && context.windowSession === previous?.windowSession) return;
-    ui.torrentSearchSource.textContent = context.source ? `Источник: ${context.source}` : "";
+    // A snapshot can arrive after a newer confirmation, even when the address has been restored.
+    if (previous && (windowSession < previous.windowSession
+      || (windowSession === previous.windowSession && generation <= previous.generation))) return;
+    torrentSearchContext = { ...context, defaultSource: context.defaultSource ?? previous?.defaultSource };
+    ui.torrentSearchSource.textContent = source ? `Источник: ${source}` : "";
+    ui.editTorrentSearchSource.disabled = !source;
     if (!ui.torrentSearchOverlay.hidden) updateTorrentSearch();
+  }
+
+  function showTorrentSearchSourceError(error) {
+    ui.torrentSearchAddress.setAttribute("aria-invalid", String(error === "invalid-address"));
+    const messages = {
+      "invalid-address": "Введите HTTPS-адрес сервера, например https://jac.red.",
+      "save-failed": "Не удалось сохранить адрес. Попробуйте ещё раз.",
+      "timeout": "Подтверждение сохранения не пришло. Сверьте источник или попробуйте ещё раз.",
+    };
+    ui.torrentSearchSourceError.textContent = messages[error] ?? "";
+  }
+
+  function setTorrentSearchSourceSave(request) {
+    clearTimeout(torrentSearchSourceSaveTimer);
+    pendingTorrentSearchSourceSave = request;
+    const saving = request !== null;
+    ui.torrentSearchAddress.readOnly = saving;
+    ui.resetTorrentSearchSource.disabled = saving;
+    ui.cancelTorrentSearchSource.disabled = saving;
+    ui.saveTorrentSearchSource.disabled = saving;
+    ui.torrentSearchSourceSaving.textContent = saving ? "Сохраняем адрес…" : "";
+  }
+
+  function showTorrentSearchSourceSaveFailure(error) {
+    setTorrentSearchSourceSave(null);
+    showTorrentSearchSourceError(error);
+    ui.torrentSearchAddress.focus();
+  }
+
+  function openTorrentSearchSourceEditor() {
+    ui.torrentSearchAddress.value = torrentSearchContext.source;
+    showTorrentSearchSourceError();
+    ui.torrentSearchSourceOverlay.hidden = false;
+    ui.torrentSearchAddress.focus();
+    ui.torrentSearchOverlay.setAttribute("inert", "");
+    ui.torrentSearchOverlay.setAttribute("aria-hidden", "true");
+  }
+
+  function closeTorrentSearchSourceEditor() {
+    if (ui.torrentSearchSourceOverlay.hidden) return;
+    setTorrentSearchSourceSave(null);
+    ui.torrentSearchSourceOverlay.hidden = true;
+    ui.torrentSearchOverlay.removeAttribute("inert");
+    ui.torrentSearchOverlay.removeAttribute("aria-hidden");
+    if (!ui.torrentSearchOverlay.hidden) ui.editTorrentSearchSource.focus();
+  }
+
+  function cancelTorrentSearchSourceEdit() {
+    if (pendingTorrentSearchSourceSave === null) closeTorrentSearchSourceEditor();
+  }
+
+  function saveTorrentSearchSource(event) {
+    event.preventDefault();
+    if (pendingTorrentSearchSourceSave !== null) return;
+    const { windowSession, documentId } = torrentSearchContext;
+    const request = ++nextRequest;
+    showTorrentSearchSourceError();
+    ui.torrentSearchAddress.focus();
+    setTorrentSearchSourceSave(request);
+    // A reply can be lost even after the global module has written the setting.
+    torrentSearchSourceSaveTimer = setTimeout(() => {
+      showTorrentSearchSourceSaveFailure("timeout");
+      send("request-torrent-search-state");
+    }, TORRENT_SEARCH_SOURCE_SAVE_TIMEOUT);
+    if (!send("save-torrent-search-source", { request, windowSession, documentId, address: ui.torrentSearchAddress.value })) {
+      showTorrentSearchSourceSaveFailure("save-failed");
+    }
+  }
+
+  function receiveTorrentSearchSourceSaved(message) {
+    const { request, windowSession, source, generation, error } = JSON.parse(decode(message));
+    if (request !== pendingTorrentSearchSourceSave || windowSession !== torrentSearchContext?.windowSession) return;
+    if (error) {
+      showTorrentSearchSourceSaveFailure(error);
+      return;
+    }
+    if (typeof source !== "string" || !source || !Number.isSafeInteger(generation)) return;
+    updateTorrentSearchSource({ ...torrentSearchContext, source, generation });
+    closeTorrentSearchSourceEditor();
   }
 
   function showTorrentSearchStatus(text, kind) {
@@ -988,21 +1085,41 @@
   ui.torrentSearchOverlay.addEventListener("click", (event) => {
     if (event.target === ui.torrentSearchOverlay) closeTorrentSearch();
   });
+  ui.editTorrentSearchSource.addEventListener("click", openTorrentSearchSourceEditor);
+  ui.torrentSearchAddress.addEventListener("input", () => showTorrentSearchSourceError());
+  ui.resetTorrentSearchSource.addEventListener("click", () => {
+    ui.torrentSearchAddress.value = torrentSearchContext.defaultSource;
+    showTorrentSearchSourceError();
+    ui.torrentSearchAddress.focus();
+  });
+  ui.cancelTorrentSearchSource.addEventListener("click", cancelTorrentSearchSourceEdit);
+  ui.torrentSearchSourceForm.addEventListener("submit", saveTorrentSearchSource);
+  ui.torrentSearchSourceOverlay.addEventListener("click", (event) => {
+    if (event.target === ui.torrentSearchSourceOverlay) cancelTorrentSearchSourceEdit();
+  });
+  ui.torrentSearchSourceOverlay.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelTorrentSearchSourceEdit();
+    } else if (event.key === "Tab") trapDialogTab(event);
+  });
   ui.torrentSearchOverlay.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       closeTorrentSearch();
-    } else if (event.key === "Tab") {
-      // WebKit can skip buttons in its default tab order.
-      const focusable = [...ui.torrentSearchOverlay.querySelectorAll("input, button, [tabindex='0']")]
-        .filter((element) => !element.disabled && element.getClientRects().length);
-      if (event.shiftKey) focusable.reverse();
-      const index = focusable.indexOf(document.activeElement);
-      event.preventDefault();
-      focusable[(index + 1) % focusable.length]?.focus();
-    }
+    } else if (event.key === "Tab") trapDialogTab(event);
   });
+  function trapDialogTab(event) {
+    // WebKit can skip buttons in its default tab order.
+    const focusable = [...event.currentTarget.querySelectorAll("input, button, [tabindex='0']")]
+      .filter((element) => !element.disabled && element.getClientRects().length);
+    if (event.shiftKey) focusable.reverse();
+    const index = focusable.indexOf(document.activeElement);
+    event.preventDefault();
+    focusable[(index + 1) % focusable.length]?.focus();
+  }
   ui.cancelRemove.addEventListener("click", closeRemove);
   ui.confirmRemove.addEventListener("click", () => {
     if (!removeTarget) return;
@@ -1075,6 +1192,8 @@
       bridge.onMessage("open-torrent-search", openTorrentSearch);
       bridge.onMessage("close-torrent-search", closeTorrentSearch);
       bridge.onMessage("torrent-search-result", receiveTorrentSearchResult);
+      bridge.onMessage("torrent-search-source-saved", receiveTorrentSearchSourceSaved);
+      bridge.onMessage("torrent-search-state", (message) => updateTorrentSearchSource(JSON.parse(decode(message))));
       bridge.onMessage("state", receiveState);
       bridge.onMessage("torrent-startup", (message) => renderStartup(JSON.parse(decode(message))));
       bridge.onMessage("notice", (message) => {

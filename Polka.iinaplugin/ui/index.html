@@ -317,13 +317,31 @@
           <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-close"></use></svg>
         </button>
       </div>
-      <p class="torrent-search-source" id="torrent-search-source"></p>
+      <div class="torrent-search-source">
+        <p id="torrent-search-source"></p>
+        <button class="button tool-button" id="edit-torrent-search-source" type="button" aria-describedby="torrent-search-source" disabled>Изменить…</button>
+      </div>
       <p class="torrent-search-status" id="torrent-search-status" role="status"></p>
       <ul class="torrent-search-results" id="torrent-search-results" role="list" aria-label="Результаты поиска" tabindex="0" hidden></ul>
       <div class="dialog-actions">
         <button class="button tool-button" id="close-torrent-search" type="button">Закрыть</button>
       </div>
     </div>
+  </div>
+
+  <div class="dialog-backdrop" id="torrent-search-source-overlay" hidden>
+    <form class="dialog torrent-search-source-form" id="torrent-search-source-form" role="dialog" aria-modal="true" aria-labelledby="torrent-search-source-title">
+      <h2 id="torrent-search-source-title">Адрес поисковика</h2>
+      <label for="torrent-search-address">HTTPS-адрес</label>
+      <input id="torrent-search-address" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="torrent-search-source-error">
+      <p id="torrent-search-source-saving" role="status"></p>
+      <p id="torrent-search-source-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="button tool-button" id="reset-torrent-search-source" type="button">Вернуть jac.red</button>
+        <button class="button tool-button" id="cancel-torrent-search-source" type="button">Отмена</button>
+        <button class="button tool-button" id="save-torrent-search-source" type="submit">Сохранить</button>
+      </div>
+    </form>
   </div>
 
   <div class="dialog-backdrop" id="remove-overlay" hidden>
