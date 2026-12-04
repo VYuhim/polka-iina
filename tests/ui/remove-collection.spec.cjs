@@ -109,6 +109,7 @@ test("история IINA остаётся, но после удаления и 
     media, collectionPick: { kind: "folder", path: folder }, saved: first.savedPreferences(),
   });
   await reopened.getByRole("banner").getByRole("button", { name: "Добавить на полку", exact: true }).click();
+  await reopened.getByRole("menuitem", { name: "Папка или файл .torrent…", exact: true }).click();
   const shoreRow = reopened.getByRole("button", { name: /Воспроизвести: .*Берег/ });
   await expect(shoreRow).toBeVisible();
   host.sendPlayerMessage("shelf-context", { entries: history });

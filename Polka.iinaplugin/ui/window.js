@@ -60,6 +60,9 @@
     noVideos: byId("no-videos"),
     noVideosTitle: byId("no-videos-title"),
     noVideosCopy: byId("no-videos-copy"),
+    torrentSearchOverlay: byId("torrent-search-overlay"),
+    torrentQuery: byId("torrent-query"),
+    closeTorrentSearch: byId("close-torrent-search"),
     removeOverlay: byId("remove-overlay"),
     removeName: byId("remove-name"),
     removePath: byId("remove-path"),
@@ -69,6 +72,8 @@
 
   const formatCount = new Intl.NumberFormat("ru-RU");
   const folderButtons = new Map();
+  const addMenu = createPopupMenu(byId("add-menu"), addToShelfAction);
+  addMenu.bindTrigger(ui.addToShelfHeader);
   const collectionMenu = createPopupMenu(ui.collectionMenu, chooseFolder, { alignStart: true });
   collectionMenu.bindTrigger(ui.folderPicker);
   const episodeRows = new Map();
@@ -102,6 +107,8 @@
   let state = null;
   let collection = null;
   let removeTarget = null;
+  let torrentSearchReturnFocus = null;
+  let pendingTorrentSearchOpen = null;
   let welcomeCommand = null;
   let noticeUndo = null;
   let nextRequest = 0;
@@ -702,6 +709,54 @@
     renderEpisodes();
   }
 
+  function addToShelfAction(action) {
+    if (!canAddCollection()) return;
+    if (action !== "open-torrent-search") {
+      send(action);
+      return;
+    }
+
+    // The bridge may answer during postMessage; reserve the request first.
+    const request = ++nextRequest;
+    pendingTorrentSearchOpen = request;
+    if (!send(action, { request }) && pendingTorrentSearchOpen === request) {
+      pendingTorrentSearchOpen = null;
+    }
+  }
+
+  function openTorrentSearch(message) {
+    if (!bridge.nativeChrome && (pendingTorrentSearchOpen === null || pendingTorrentSearchOpen !== message?.request)) return;
+    pendingTorrentSearchOpen = null;
+    if (!removeTarget && ui.torrentSearchOverlay.hidden) {
+      addMenu.close(true);
+      torrentSearchReturnFocus = document.activeElement;
+      ui.torrentQuery.value = "";
+      ui.torrentSearchOverlay.hidden = false;
+      ui.torrentQuery.focus();
+      ui.app.setAttribute("inert", "");
+      ui.app.setAttribute("aria-hidden", "true");
+    }
+    reportTorrentSearchVisibility();
+  }
+
+  function closeTorrentSearch() {
+    pendingTorrentSearchOpen = null;
+    if (ui.torrentSearchOverlay.hidden) return;
+    ui.app.removeAttribute("inert");
+    ui.app.removeAttribute("aria-hidden");
+    ui.torrentSearchOverlay.hidden = true;
+    ui.torrentQuery.value = "";
+    if (torrentSearchReturnFocus !== document.body && torrentSearchReturnFocus?.getClientRects().length) {
+      torrentSearchReturnFocus.focus({ preventScroll: true });
+    } else focusContent();
+    torrentSearchReturnFocus = null;
+    reportTorrentSearchVisibility();
+  }
+
+  function reportTorrentSearchVisibility() {
+    if (bridge.nativeChrome) send("torrent-search-visibility", { visible: !ui.torrentSearchOverlay.hidden });
+  }
+
   function openRemove(op="remove", id) {
     if (!collection || removeTarget) return;
     removeTarget = { ...collection, op, id };
@@ -744,13 +799,12 @@
   ui.cancelStart.addEventListener("click", () => send("cancel-start"));
   byId("resume-downloads").addEventListener("click", () => send("resume-downloads"));
   byId("find-shortcut").addEventListener("click", focusSearch);
-  const addToShelf = () => send("add-to-shelf");
-  ui.addToShelfHeader.addEventListener("click", addToShelf);
+  const addToShelf = () => addToShelfAction("add-to-shelf");
   byId("add-to-shelf").addEventListener("click", addToShelf);
-  byId("paste-magnet").addEventListener("click", () => send("paste-magnet"));
   ui.retryFolder.addEventListener("click", () => send("refresh"));
   ui.welcomeAction.addEventListener("click", () => {
-    if (welcomeCommand) send(welcomeCommand);
+    if (welcomeCommand === "add-to-shelf") addToShelf();
+    else if (welcomeCommand) send(welcomeCommand);
   });
 
   function chooseFolder(path) {
@@ -825,6 +879,20 @@
   ui.clearSearch.addEventListener("click", clearSearch);
   ui.resetSearch.addEventListener("click", clearSearch);
 
+  ui.closeTorrentSearch.addEventListener("click", closeTorrentSearch);
+  ui.torrentSearchOverlay.addEventListener("click", (event) => {
+    if (event.target === ui.torrentSearchOverlay) closeTorrentSearch();
+  });
+  ui.torrentSearchOverlay.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeTorrentSearch();
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      (document.activeElement === ui.torrentQuery ? ui.closeTorrentSearch : ui.torrentQuery).focus();
+    }
+  });
   ui.cancelRemove.addEventListener("click", closeRemove);
   ui.confirmRemove.addEventListener("click", () => {
     if (!removeTarget) return;
@@ -837,7 +905,8 @@
     if (event.target === ui.removeOverlay) closeRemove();
   });
   function focusSearch() {
-    if (removeTarget || ui.episodes.hidden) return;
+    if (removeTarget || !ui.torrentSearchOverlay.hidden || ui.episodes.hidden) return;
+    addMenu.close();
     audioMenu.close();
     folderMenu.close();
     collectionMenu.close();
@@ -845,8 +914,11 @@
     ui.search.focus();
     ui.search.select();
   }
+  function canAddCollection() {
+    return !removeTarget && pendingTorrentSearchOpen === null && ui.torrentSearchOverlay.hidden;
+  }
   function canPasteCollection(event) {
-    return bridge && !removeTarget && !event.target.isContentEditable && !event.target.closest?.("input, textarea");
+    return bridge && canAddCollection() && !event.target.isContentEditable && !event.target.closest?.("input, textarea");
   }
   // Let WebKit enable Edit → Paste even when the focused element isn't a text field.
   document.addEventListener("beforepaste", (event) => {
@@ -890,6 +962,8 @@
     try {
       document.documentElement.classList.toggle("native-chrome", bridge.nativeChrome === true);
       bridge.onMessage("focus-search", focusSearch);
+      bridge.onMessage("open-torrent-search", openTorrentSearch);
+      bridge.onMessage("close-torrent-search", closeTorrentSearch);
       bridge.onMessage("state", receiveState);
       bridge.onMessage("torrent-startup", (message) => renderStartup(JSON.parse(decode(message))));
       bridge.onMessage("notice", (message) => {

@@ -17,7 +17,7 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
       fallback.loadFile("ui/index.html");
       fallback.setProperty({ title: "Медиатека", resizable: true });
       fallback.setFrame(840, 568, null, null);
-      for (const name of ["ready", "refresh", "add-to-shelf", "paste-magnet", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
+      for (const name of ["ready", "refresh", "add-to-shelf", "paste-magnet", "open-torrent-search", "cancel-start", "resume-downloads", "clear-cache", "select", "remove", "episode-action", "batch-action", "open-audio-menu", "select-audio", "audio-retry"]) {
         // Native input already enters through queued stdout. The fallback must
         // share that order with player reports before it changes or reads state.
         fallback.onMessage(name, (data) => onMain(() => {
@@ -33,9 +33,13 @@ function createShelfWindow(onMessage, onReady, sourcePath, onMain) {
 
   function openFallback() {
     // A manual close followed by a reopen can happen between visibility polls.
-    if (!fallback.isOpen()) picker.revoke();
+    const wasClosed = !fallback.isOpen();
+    if (wasClosed) picker.revoke();
     fallback.open();
-    if (fallbackReady) onReady();
+    if (fallbackReady) {
+      if (wasClosed) fallback.postMessage("close-torrent-search", {});
+      onReady();
+    }
   }
 
   function write(s, message) {

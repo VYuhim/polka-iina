@@ -53,7 +53,9 @@ final class Mailbox {
   }
 }
 
-final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, WKScriptMessageHandler, WKNavigationDelegate {
+  private enum WebState { case loading, waitingForReady, shelf, openingSearch, search }
+
   private let mail: Mailbox
   private let parent: NSRunningApplication
   private let ui = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("ui")
@@ -62,8 +64,14 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
                                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                 backing: .buffered, defer: false)
   private var web: WKWebView!
-  private let add = NSToolbarItem(itemIdentifier: NSToolbarItem.Identifier("add-to-shelf"))
-  private var panel: NSOpenPanel?
+  private let add = NSMenuToolbarItem(itemIdentifier: NSToolbarItem.Identifier("add-to-shelf"))
+  private var webState = WebState.loading {
+    didSet { add.isEnabled = canAddToShelf }
+  }
+  private var panel: NSOpenPanel? {
+    didSet { add.isEnabled = canAddToShelf }
+  }
+  private var canAddToShelf: Bool { webState == .shelf && panel == nil }
 
   init(_ mail: Mailbox, _ parent: NSRunningApplication) {
     self.mail = mail
@@ -123,9 +131,59 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
     add.label = "Добавить на полку"
     add.toolTip = add.label
     add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: add.label)
-    add.target = self
-    add.action = #selector(addToShelf)
+    add.showsIndicator = false
+    add.menu = makeAddMenu()
+    add.autovalidates = false
+    add.isEnabled = canAddToShelf
     return add
+  }
+
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    switch item.action {
+    case #selector(addToShelf), #selector(pasteMagnet), #selector(openTorrentSearch): return canAddToShelf
+    default: return true
+    }
+  }
+
+  private func makeAddMenu() -> NSMenu {
+    let menu = NSMenu(title: add.label)
+    let items = [
+      ("Папка или файл .torrent…", #selector(addToShelf), NSImage(systemSymbolName: "folder", accessibilityDescription: nil)),
+      ("Magnet ссылка", #selector(pasteMagnet), magnetIcon()),
+      ("Найти торрент…", #selector(openTorrentSearch), NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)),
+    ]
+    for (title, action, image) in items {
+      let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+      item.target = self
+      item.image = image
+      item.image?.isTemplate = true
+    }
+    return menu
+  }
+
+  private func magnetIcon() -> NSImage {
+    // SF Symbols does not provide a magnet. Draw a monochrome menu template.
+    NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
+      let path = NSBezierPath()
+      path.move(to: NSPoint(x: 3, y: 3))
+      path.line(to: NSPoint(x: 3, y: 8))
+      path.appendArc(withCenter: NSPoint(x: 8, y: 8), radius: 5, startAngle: 180, endAngle: 0, clockwise: true)
+      path.line(to: NSPoint(x: 13, y: 3))
+      path.line(to: NSPoint(x: 10, y: 3))
+      path.line(to: NSPoint(x: 10, y: 8))
+      path.appendArc(withCenter: NSPoint(x: 8, y: 8), radius: 2, startAngle: 0, endAngle: 180, clockwise: false)
+      path.line(to: NSPoint(x: 6, y: 3))
+      path.close()
+      path.move(to: NSPoint(x: 3, y: 6))
+      path.line(to: NSPoint(x: 6, y: 6))
+      path.move(to: NSPoint(x: 10, y: 6))
+      path.line(to: NSPoint(x: 13, y: 6))
+      NSColor.black.setStroke()
+      path.lineWidth = 1.1
+      path.lineJoinStyle = .round
+      path.stroke()
+      return true
+    }
   }
 
   private func makeMenus() {
@@ -157,8 +215,18 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
 
   @objc private func quitPlayer() { parent.terminate(); NSApp.terminate(nil) }
   @objc private func findVideo() { deliver("focus-search", [:]) }
+  @objc private func pasteMagnet() {
+    guard canAddToShelf else { return }
+    mail.send("paste-magnet")
+  }
+  @objc private func openTorrentSearch() {
+    guard canAddToShelf else { return }
+    // Block AppKit actions while WebKit opens the dialog and reports its actual visibility.
+    webState = .openingSearch
+    deliver("open-torrent-search", [:])
+  }
   @objc private func addToShelf() {
-    guard panel == nil else { return }
+    guard canAddToShelf else { return }
     let chooser = CollectionPicker()
     panel = chooser.panel
     chooser.panel.beginSheetModal(for: window) { [weak self] response in
@@ -187,13 +255,38 @@ final class ShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolb
 
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
     guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any], let name = body["name"] as? String else { return }
-    if name == "add-to-shelf" { addToShelf() }
-    else { mail.send(name, body["data"] ?? [:]) }
+    let data = body["data"] ?? [:]
+    switch name {
+    case "ready":
+      guard webState == .waitingForReady else { return }
+      mail.send(name, data)
+      webState = .shelf
+    case "torrent-search-visibility":
+      guard webState != .loading, webState != .waitingForReady,
+            let visible = (data as? [String: Any])?["visible"] as? Bool else { return }
+      webState = visible ? .search : .shelf
+    case "add-to-shelf":
+      addToShelf()
+    case "paste-magnet":
+      if canAddToShelf { mail.send(name, data) }
+    default:
+      mail.send(name, data)
+    }
   }
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     decisionHandler(action.request.url?.standardizedFileURL == ui.appendingPathComponent("index.html").standardizedFileURL ? .allow : .cancel)
   }
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    // Discard readiness and modal messages from the outgoing page until the new document commits.
+    webState = .loading
+  }
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    webState = .waitingForReady
+  }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    webState = .loading
+    webView.reload()
+  }
 
   private func deliver(_ name: String, _ data: Any) {
     web.callAsyncJavaScript("window.iina.deliver(name, data)", arguments: ["name": name, "data": data], in: nil, in: .page, completionHandler: nil)

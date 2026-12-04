@@ -308,7 +308,7 @@ function saveTorrents() {
 
 async function importTorrent(source, kind = "torrent") {
   if (kind === "magnet") {
-    // The sidebar button requests the system clipboard; ⌘V supplies its own URI.
+    // The menu item requests the system clipboard; ⌘V supplies its own URI.
     if (source !== undefined && (typeof source !== "string" || !/^magnet:\?/i.test(source))) {
       notify("Скопируйте полную magnet-ссылку на раздачу.");
       return;
@@ -663,6 +663,7 @@ function handleWindowMessage(name, data = {}) {
       else if (data.kind === "torrent") importTorrent(data.path);
       break;
     case "paste-magnet": importTorrent(data.uri, "magnet"); break;
+    case "open-torrent-search": shelf.postMessage("open-torrent-search", { request: data.request }); break;
     case "collection-picker-error": notify("Не удалось выбрать папку или торрент-файл."); break;
     case "cancel-start": cancelStart(); break;
     case "resume-downloads":

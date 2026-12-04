@@ -15,7 +15,7 @@ async function openPluginWindow(page, {
   const prefs = new Map(Object.entries({ libraryVersion: 2, ...saved }).map(([k, v]) => [k, JSON.stringify(v)]));
   const files = new Map(Object.entries(catalogs).map(([k, v]) => [k, JSON.stringify(v)]));
   let synced = new Map(prefs);
-  const observed = { reads: [], engineCommands: [], players: [], playerMessages: [], prefs, files,
+  const observed = { reads: [], engineCommands: [], torrentImports: [], players: [], playerMessages: [], pickerRuns: 0, prefs, files,
     savedPreferences: () => Object.fromEntries(Array.from(synced, ([key, value]) => [key, JSON.parse(value)])),
     sendPlayerMessage: (name, data) => playerReceivers.get(name)(structuredClone(data)),
   };
@@ -95,7 +95,10 @@ async function openPluginWindow(page, {
     utils: {
       resolvePath,
       async exec(binary, args, cwd, stdout) {
-        if (replyFromShelfPicker(binary, args, stdout, collectionPick)) return { status: 0 };
+        if (replyFromShelfPicker(binary, args, stdout, collectionPick)) {
+          observed.pickerRuns++;
+          return { status: 0 };
+        }
         if (runProcess && path.basename(binary) !== "ShelfWindow") {
           if (path.basename(binary) === "AudioTracks") observed.reads.push(args[0]);
           return runProcess(binary, args, stdout);
@@ -109,7 +112,8 @@ async function openPluginWindow(page, {
             return new Promise(() => {});
           case "TorrentStream":
             if (args[0] === "serve" && serveAudio) return serveAudio(args, stdout);
-            if (args[0] === "import" && importCatalog) {
+            if (["import", "import-magnet"].includes(args[0]) && importCatalog) {
+              observed.torrentImports.push({ binary: path.basename(binary), args: [...args] });
               const catalog = importCatalog(args[3]);
               files.set(`${args[1]}/${catalog.hash}.json`, JSON.stringify(catalog));
               return { status: 0, stdout: JSON.stringify({ hash: catalog.hash }) + "\n" };
@@ -154,12 +158,13 @@ async function openPluginWindow(page, {
     return modules.get(filename).exports;
   }
 
-  await page.exposeFunction("sendToPlugin", (name, data) => {
-    if (!nativeChrome) return receivers.get(name)?.(data);
+  const sendNativeMessage = (name, data = {}) => {
     const entry = `out-${++windowMessage}`;
     files.set(`${windowProcess.dir}/${entry}`, JSON.stringify({ name, data }));
     windowProcess.stdout(`${entry}\n`);
-  });
+  };
+  await page.exposeFunction("sendToPlugin", (name, data) => nativeChrome
+    ? sendNativeMessage(name, data) : receivers.get(name)?.(data));
   await page.addInitScript(nativeChrome => {
     const listeners = new Map();
     window.deliver = (name, data) => listeners.get(name)?.(data);
@@ -169,6 +174,8 @@ async function openPluginWindow(page, {
   // Drain the simulated manager's initial snapshot before opening the window.
   if (!runProcess) await downloadsReady.promise;
   observed.open = menuItems.get("Открыть полку");
+  observed.closeFallback = iina.standaloneWindow.close;
+  observed.deliverFromNative = deliver;
   observed.open();
   await mounted.promise;
   await page.goto(pathToFileURL(path.join(root, "ui/index.html")).href);

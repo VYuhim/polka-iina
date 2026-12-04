@@ -607,6 +607,7 @@ test.describe("сохранённая озвучка LostFilm", () => {
     const shelf = await connectShelf(page, player, { chooseFolder: other });
     await shelf.open();
     await page.getByRole("banner").getByRole("button", { name: "Добавить на полку", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Папка или файл .torrent…", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Северный маршрут", exact: true })).toBeVisible();
     expect(await player.load(() => page.getByRole("button", { name: /^Воспроизвести: Маяк/ }).click())).toBe(playing);
     expect(player.get("current-tracks/audio/title")).toBe("Кубик в Кубе");

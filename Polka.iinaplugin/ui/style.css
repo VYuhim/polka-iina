@@ -444,6 +444,8 @@ button:disabled { cursor: default; }
 .dialog-path { margin-top: 4px; max-height: 3em; overflow: auto; color: var(--secondary); font-size: 12px; line-height: 16px; }
 .dialog-description { margin-top: 16px; color: var(--secondary); }
 .dialog-actions { flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-top: 16px; }
+.torrent-search-dialog { width: min(100%, 520px); }
+.torrent-search-dialog .search { margin-top: 16px; }
 
 @media (max-width: 620px) {
   :root { --gutter: 16px; }
