@@ -1,4 +1,6 @@
-const createPopupMenu = (menu, onAction, { preferAbove = false, alignStart = false, fitBelow = false, onOpen } = {}) => {
+const createPopupMenu = (menu, onAction, {
+  preferAbove = false, alignStart = false, fitBelow = false, onOpen, restoreFocusOnOutsideClick = false,
+} = {}) => {
   let target = null;
 
   function close(restoreFocus = false) {
@@ -84,8 +86,11 @@ const createPopupMenu = (menu, onAction, { preferAbove = false, alignStart = fal
     items[next]?.focus();
   });
 
-  document.addEventListener("pointerdown", (event) => {
-    if (target && !menu.contains(event.target) && !target.anchor.contains(event.target)) close();
+  // Modal menus can wait until the browser has given the click target focus.
+  document.addEventListener(restoreFocusOnOutsideClick ? "click" : "pointerdown", (event) => {
+    if (!target || menu.contains(event.target) || target.anchor.contains(event.target)) return;
+    const focused = document.activeElement;
+    close(restoreFocusOnOutsideClick && (focused === document.body || menu.contains(focused)));
   });
   window.addEventListener("resize", () => close(true));
   window.addEventListener("blur", () => close(true));

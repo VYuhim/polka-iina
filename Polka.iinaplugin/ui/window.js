@@ -65,6 +65,10 @@
     clearTorrentQuery: byId("clear-torrent-query"),
     torrentSearchSource: byId("torrent-search-source"),
     torrentSearchStatus: byId("torrent-search-status"),
+    torrentSort: byId("torrent-sort"),
+    torrentSortTrigger: byId("torrent-sort-trigger"),
+    torrentSortLabel: byId("torrent-sort-label"),
+    torrentSortMenu: byId("torrent-sort-menu"),
     torrentSearchResults: byId("torrent-search-results"),
     closeTorrentSearch: byId("close-torrent-search"),
     removeOverlay: byId("remove-overlay"),
@@ -78,6 +82,11 @@
   const folderButtons = new Map();
   const addMenu = createPopupMenu(byId("add-menu"), addToShelfAction);
   addMenu.bindTrigger(ui.addToShelfHeader);
+  const torrentSortMenu = createPopupMenu(ui.torrentSortMenu, (sort) => {
+    setTorrentSearchSort(sort);
+    renderTorrentSearchResults();
+  }, { restoreFocusOnOutsideClick: true });
+  torrentSortMenu.bindTrigger(ui.torrentSortTrigger);
   const collectionMenu = createPopupMenu(ui.collectionMenu, chooseFolder, { alignStart: true });
   collectionMenu.bindTrigger(ui.folderPicker);
   const episodeRows = new Map();
@@ -118,6 +127,7 @@
   let torrentSearchTimer;
   let torrentSearchRequest = null;
   let torrentSearchRows = [];
+  let torrentSearchSort;
   let welcomeCommand = null;
   let noticeUndo = null;
   let nextRequest = 0;
@@ -742,6 +752,7 @@
       torrentSearchReturnFocus = document.activeElement;
       ui.torrentQuery.value = "";
       ui.torrentSearchOverlay.hidden = false;
+      setTorrentSearchSort("sid");
       updateTorrentSearch();
       ui.torrentQuery.focus();
       ui.app.setAttribute("inert", "");
@@ -837,9 +848,45 @@
     return `${bytes.toLocaleString("ru", { maximumFractionDigits: 2 })} ${units[unit]}`;
   }
 
+  function setTorrentSearchSort(sort) {
+    torrentSearchSort = sort;
+    for (const option of ui.torrentSortMenu.querySelectorAll("[data-action]")) {
+      const selected = option.dataset.action === sort;
+      option.setAttribute("aria-checked", String(selected));
+      if (selected) ui.torrentSortLabel.textContent = option.textContent;
+    }
+  }
+
+  function torrentSortValue(torrent) {
+    const value = torrent[torrentSearchSort];
+    if (typeof value !== "string") return value ?? -Infinity;
+
+    // JacRed sends ISO timestamps with up to seven fractional digits.
+    const parts = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?(Z|[+-]\d{2}:\d{2})?$/.exec(value);
+    if (!parts) return -Infinity;
+    const [, wholeSecond, fraction = "", zone = "Z"] = parts;
+    const milliseconds = Date.parse(`${wholeSecond}${zone}`);
+    if (Number.isNaN(milliseconds)) return -Infinity;
+    // Compare integer 100 ns ticks without rounding at current epoch values.
+    return BigInt(milliseconds) * 10_000n + BigInt(fraction.padEnd(7, "0"));
+  }
+
   function renderTorrentSearchResults() {
+    const hasRows = torrentSearchRows.length > 0;
+    if (!hasRows) {
+      if (!ui.torrentSearchOverlay.hidden && ui.torrentSort.contains(document.activeElement)) ui.torrentQuery.focus();
+      torrentSortMenu.close();
+    }
+    ui.torrentSort.hidden = !hasRows;
+
     const rows = document.createDocumentFragment();
-    for (const { title, size, sid, tracker } of torrentSearchRows) {
+    const sorted = torrentSearchRows.map((torrent) => ({ torrent, order: torrentSortValue(torrent) }));
+    sorted.sort((a, b) => {
+      if (a.order === b.order) return 0;
+      return a.order > b.order ? -1 : 1;
+    });
+    for (const { torrent } of sorted) {
+      const { title, size, sid, tracker } = torrent;
       const row = document.createElement("li");
       row.className = "torrent-search-result";
       const name = document.createElement("strong");
@@ -853,7 +900,7 @@
     }
     ui.torrentSearchResults.replaceChildren(rows);
     ui.torrentSearchResults.scrollTop = 0;
-    ui.torrentSearchResults.hidden = !torrentSearchRows.length;
+    ui.torrentSearchResults.hidden = !hasRows;
   }
 
   function openRemove(op="remove", id) {
@@ -989,7 +1036,7 @@
     if (event.target === ui.torrentSearchOverlay) closeTorrentSearch();
   });
   ui.torrentSearchOverlay.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
+    if (event.defaultPrevented || event.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       closeTorrentSearch();

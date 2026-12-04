@@ -121,11 +121,12 @@ for (const nativeChrome of [false, true]) {
     await expect(search.status).toHaveText(searching);
 
     const v2 = `magnet:?xt=urn:btmh:1220${"1".repeat(64)}`;
+    const hybrid = `magnet:?xt=urn:btmh:1220${"2".repeat(64)}&xt=urn:btih:${"3".repeat(40)}`;
     reply(requests[0].response,
       release,
       { ...release, title: "Base32", magnet: "magnet:?%78t=urn%3Abtih%3ABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
       { ...release, title: "BitTorrent v2", magnet: v2, size: 416599244 },
-      { ...release, title: "Гибрид", magnet: `${v2}&${release.magnet.slice(8)}` },
+      { ...release, title: "Гибрид", magnet: hybrid },
       { ...release, title: "Повтор xt", magnet: `${release.magnet}&${release.magnet.slice(8)}` },
       { ...release, title: "Короткий хеш", magnet: "magnet:?xt=urn:btih:broken" },
       { ...release, title: "Нулевой хеш", magnet: `magnet:?xt=urn:btih:${"0".repeat(40)}` },

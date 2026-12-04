@@ -428,8 +428,8 @@ button:disabled { cursor: default; }
 .audio-status { padding: 6px 7px; color: var(--secondary); }
 .audio-menu .episode-menu-item { min-height: 32px; gap: 10px; overflow-wrap: anywhere; }
 .audio-menu .episode-menu-item + .episode-menu-item { margin-top: 2px; }
-.audio-menu [role="menuitemradio"]::before { content: ""; flex: none; width: 14px; height: 7px; }
-.audio-menu [aria-checked="true"]::before { border: solid var(--secondary); border-width: 0 0 2px 2px; transform: translateY(-2px) rotate(-45deg); }
+.episode-menu-item[role="menuitemradio"]::before { content: ""; flex: none; width: 14px; height: 7px; }
+.episode-menu-item[role="menuitemradio"][aria-checked="true"]::before { border: solid var(--secondary); border-width: 0 0 2px 2px; transform: translateY(-2px) rotate(-45deg); }
 #folder-menu:has([data-action="clear-cache"][hidden]) { width: min(218px, calc(100vw - 16px)); }
 .episode-menu-item { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 5px 8px; border-radius: 5px; text-align: start; }
 .episode-menu-item:disabled { color: var(--quiet); opacity: .6; }
@@ -454,6 +454,7 @@ button:disabled { cursor: default; }
 .torrent-search-source { margin-top: 8px; color: var(--secondary); font-size: 12px; }
 .torrent-search-status:not(:empty, .visually-hidden) { margin-top: 16px; color: var(--secondary); }
 .torrent-search-status[data-error] { color: var(--danger); }
+.torrent-sort { align-self: flex-end; flex: none; margin-top: 12px; }
 .torrent-search-results { margin: 12px 0 0; padding: 0; overflow: auto; list-style: none; }
 .torrent-search-results:focus-visible { outline-offset: -2px; }
 .torrent-search-result { padding: 8px 4px; border-bottom: 1px solid var(--line); }

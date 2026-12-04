@@ -319,6 +319,19 @@
       </div>
       <p class="torrent-search-source" id="torrent-search-source"></p>
       <p class="torrent-search-status" id="torrent-search-status" role="status"></p>
+      <div class="torrent-sort" id="torrent-sort" hidden>
+        <button class="button tool-button" id="torrent-sort-trigger" type="button" aria-haspopup="menu" aria-expanded="false"
+                aria-controls="torrent-sort-menu">
+          <span id="torrent-sort-label"></span>
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-chevron"></use></svg>
+        </button>
+        <div class="episode-menu" id="torrent-sort-menu" role="menu" aria-label="Сортировка раздач" hidden>
+          <button class="episode-menu-item" type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-action="sid">По раздающим</button>
+          <button class="episode-menu-item" type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-action="size">По размеру</button>
+          <button class="episode-menu-item" type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-action="createTime">По дате добавления</button>
+          <button class="episode-menu-item" type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-action="updateTime">По дате обновления</button>
+        </div>
+      </div>
       <ul class="torrent-search-results" id="torrent-search-results" role="list" aria-label="Результаты поиска" tabindex="0" hidden></ul>
       <div class="dialog-actions">
         <button class="button tool-button" id="close-torrent-search" type="button">Закрыть</button>
