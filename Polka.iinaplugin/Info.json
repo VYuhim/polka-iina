@@ -1,7 +1,7 @@
 {
   "name": "Полка",
   "identifier": "local.iina.video-shelf",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Локальные видео и торренты на одной Полке: фильмы, сериалы и продолжение с таймкода.",
   "author": {
     "name": "Local IINA Plugin"

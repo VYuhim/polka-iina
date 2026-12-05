@@ -140,6 +140,7 @@
   let pendingTorrentSearchSourceSave = null;
   let torrentSearchSourceSaveTimer;
   let torrentSearchTimer;
+  let torrentSearchResize;
   let torrentSearchRequest = null;
   let torrentSearchRows = [];
   let torrentSearchSort;
@@ -916,24 +917,48 @@
     ui.torrentSearchStatus.textContent = text;
   }
 
+  function resizeTorrentSearch(update) {
+    const dialog = ui.torrentSearchDialog;
+    const from = dialog.offsetHeight;
+    torrentSearchResize?.cancel();
+    update();
+    const to = dialog.offsetHeight;
+    if (from && to && from !== to && matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+      torrentSearchResize = dialog.animate(
+        [{ height: `${from}px` }, { height: `${to}px` }],
+        { duration: 200, easing: "cubic-bezier(.2,.7,.25,1)" },
+      );
+    }
+  }
+
   function updateTorrentSearch() {
     if (pendingTorrentImport) return;
     clearTimeout(torrentSearchTimer);
     torrentSearchRequest = null;
-    torrentSearchRows = [];
-    renderTorrentSearchResults();
-    showTorrentSearchStatus("");
     ui.clearTorrentQuery.hidden = !ui.torrentQuery.value;
 
     const query = ui.torrentQuery.value.trim();
     const { source, windowSession } = torrentSearchContext ?? {};
-    if (ui.torrentSearchOverlay.hidden || !query || !source || !Number.isSafeInteger(windowSession)) return;
+    const canSearch = !ui.torrentSearchOverlay.hidden && query && source && Number.isSafeInteger(windowSession);
+    // Hide stale actions immediately, but keep the field in place while the next query is pending.
+    const previousHeight = ui.torrentSearchDialog.offsetHeight;
+    resizeTorrentSearch(() => {
+      if (!canSearch) ui.torrentSearchDialog.style.removeProperty("--pending-height");
+      else if (torrentSearchRows.length) ui.torrentSearchDialog.style.setProperty("--pending-height", `${previousHeight}px`);
+      torrentSearchRows = [];
+      renderTorrentSearchResults();
+      showTorrentSearchStatus("");
+    });
+    if (!canSearch) return;
     const request = ++nextRequest;
     torrentSearchRequest = request;
     torrentSearchTimer = setTimeout(() => {
-      showTorrentSearchStatus("Ищем раздачи…");
+      resizeTorrentSearch(() => showTorrentSearchStatus("Ищем раздачи…"));
       if (!send("search-torrents", { request, windowSession, query, source })) {
-        showTorrentSearchStatus("Не удалось выполнить поиск.", "error");
+        resizeTorrentSearch(() => {
+          ui.torrentSearchDialog.style.removeProperty("--pending-height");
+          showTorrentSearchStatus("Не удалось выполнить поиск.", "error");
+        });
       }
     }, 500);
   }
@@ -944,19 +969,22 @@
       || windowSession !== torrentSearchContext?.windowSession || source !== torrentSearchContext?.source) return;
     torrentSearchRequest = null;
 
-    if (error) {
-      showTorrentSearchStatus(error === "rate-limit"
-        ? "Сервер ограничил число запросов. Попробуйте позже."
-        : "Не удалось выполнить поиск. Попробуйте позже.", "error");
-      return;
-    }
-    torrentSearchRows = torrents;
-    renderTorrentSearchResults();
-    if (torrentSearchRows.length) {
-      showTorrentSearchStatus(`Найдено раздач: ${formatCount.format(torrentSearchRows.length)}`, "announcement");
-    } else {
-      showTorrentSearchStatus("Раздачи не найдены.");
-    }
+    resizeTorrentSearch(() => {
+      ui.torrentSearchDialog.style.removeProperty("--pending-height");
+      if (error) {
+        showTorrentSearchStatus(error === "rate-limit"
+          ? "Сервер ограничил число запросов. Попробуйте позже."
+          : "Не удалось выполнить поиск. Попробуйте позже.", "error");
+        return;
+      }
+      torrentSearchRows = torrents;
+      renderTorrentSearchResults();
+      if (torrentSearchRows.length) {
+        showTorrentSearchStatus(`Найдено раздач: ${formatCount.format(torrentSearchRows.length)}`, "announcement");
+      } else {
+        showTorrentSearchStatus("Раздачи не найдены.");
+      }
+    });
   }
 
   function setPendingTorrentImport(attempt) {

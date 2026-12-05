@@ -449,10 +449,12 @@ button:disabled { cursor: default; }
   flex-direction: column;
   width: min(100%, 520px);
   min-width: 0;
+  min-height: min(var(--pending-height, 0px), calc(100vh - 28px));
   max-height: calc(100vh - 28px);
   margin: 0;
 }
 .torrent-search-dialog .search { flex: none; margin-top: 16px; }
+.torrent-search-dialog .dialog-actions { margin-top: auto; padding-top: 16px; }
 .torrent-search-source { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--secondary); font-size: 12px; }
 .torrent-search-source button { flex: none; }
 .torrent-search-source-form label { display: block; margin-top: 16px; color: var(--secondary); }
@@ -494,6 +496,22 @@ button:disabled { cursor: default; }
   border-bottom: 1px solid var(--line);
 }
 .torrent-search-result p { margin-top: 3px; color: var(--secondary); font-size: 12px; }
+
+@keyframes torrent-fade-in { from { opacity: 0; } }
+@keyframes torrent-content-in {
+  from { opacity: 0; translate: 0 4px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #torrent-search-overlay, #torrent-search-source-overlay { animation: torrent-fade-in 150ms ease-out; }
+  .torrent-search-dialog, .torrent-search-source-form,
+  .torrent-search-results { animation: torrent-content-in 180ms ease-out; }
+  #add-menu, #torrent-sort-menu, .torrent-sort { animation: torrent-fade-in 120ms ease-out; }
+  .torrent-search-dialog .button, .torrent-search-source-form .button { transition: background-color 100ms ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .torrent-search-status[data-importing]::before { animation: none; }
+}
 
 @media (max-width: 620px) {
   :root { --gutter: 16px; }
